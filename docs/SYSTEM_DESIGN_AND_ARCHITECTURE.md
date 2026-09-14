@@ -227,7 +227,7 @@ sequenceDiagram
     AgentA->>Queue: POST /api/tasks/task-42/claim { agent_id: "Agent-Alpha" }
     AgentB->>Queue: POST /api/tasks/task-42/claim { agent_id: "Agent-Beta" }
 
-    Note over Queue: Lock acquired for Agent Alpha; Agent Beta queued
+    Note over Queue: Lock acquired for Agent Alpha, Agent Beta queued
     Queue->>Store: getTask("task-42")
     Store-->>Queue: Task exists, assigned_agent: null, status: "BACKLOG"
     
@@ -238,7 +238,7 @@ sequenceDiagram
     Queue->>SSE: notify(snapshot)
     Queue-->>AgentA: HTTP 200 OK (Task claimed by Agent-Alpha)
 
-    Note over Queue: Lock released; Agent Beta operation starts
+    Note over Queue: Lock released, Agent Beta operation starts
     Queue->>Store: getTask("task-42")
     Store-->>Queue: Task exists, assigned_agent: "Agent-Alpha", status: "BUILDING"
     
