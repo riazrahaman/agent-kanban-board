@@ -280,7 +280,7 @@ export function effectiveTasks(tasks: Task[], pending: PendingClaim | null): Tas
 }
 
 /**
- * Auto-claim decision including the coordinator's own unconfirmed claim.
+ * Auto-claim requires a ready snapshot and counts the coordinator's own unconfirmed claim.
  * `streamUp === false` (stream known to be down) never claims: without live
  * state the coordinator cannot see what it already holds. `undefined` means the
  * stream state is unknown and does not block.
@@ -289,9 +289,9 @@ export function shouldAutoClaimNow(
   tasks: Task[],
   agentId: string,
   nowMs: number,
-  opts: { pending?: PendingClaim | null; streamUp?: boolean } = {},
+  opts: { pending?: PendingClaim | null; streamUp?: boolean; ready?: boolean } = {},
 ): boolean {
-  if (opts.streamUp === false) return false
+  if (opts.ready !== true || opts.streamUp === false) return false
   if (reconcilePendingClaim(opts.pending ?? null, tasks, nowMs)) return false
   return shouldAutoClaim(tasks, agentId, nowMs)
 }

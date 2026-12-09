@@ -49,31 +49,31 @@ test('pendingClaimFromTask records project, id, version and lease expiry', () =>
 test('a stalled stream (task absent or stale) keeps the claim held: no second auto-claim', () => {
   const pending = c.pendingClaimFromTask(claimed(), ME, NOW)
   // Stream never delivered anything.
-  assert.equal(c.shouldAutoClaimNow([], ME, NOW + 5000, { pending }), false)
+  assert.equal(c.shouldAutoClaimNow([], ME, NOW + 5000, { pending, ready: true }), false)
   // Stream still shows the pre-claim READY revision of the card.
-  assert.equal(c.shouldAutoClaimNow([task()], ME, NOW + 5000, { pending }), false)
+  assert.equal(c.shouldAutoClaimNow([task()], ME, NOW + 5000, { pending, ready: true }), false)
   assert.ok(c.reconcilePendingClaim(pending, [task()], NOW + 5000))
   // Without the pending claim the old logic would claim again.
-  assert.equal(c.shouldAutoClaimNow([task()], ME, NOW + 5000), true)
+  assert.equal(c.shouldAutoClaimNow([task()], ME, NOW + 5000, { ready: true }), true)
 })
 
 test('the stream catching up hands over to the normal held logic', () => {
   const pending = c.pendingClaimFromTask(claimed(), ME, NOW)
   assert.equal(c.reconcilePendingClaim(pending, [claimed()], NOW + 1000), null)
-  assert.equal(c.shouldAutoClaimNow([claimed()], ME, NOW + 1000, { pending }), false)
+  assert.equal(c.shouldAutoClaimNow([claimed()], ME, NOW + 1000, { pending, ready: true }), false)
 })
 
 test('a claim the stream shows as lost (newer revision, not ours) is released', () => {
   const pending = c.pendingClaimFromTask(claimed(), ME, NOW)
   const stolen = claimed({ version: 3, assigned_agent: 'someone-else' })
   assert.equal(c.reconcilePendingClaim(pending, [stolen], NOW + 1000), null)
-  assert.equal(c.shouldAutoClaimNow([stolen], ME, NOW + 1000, { pending }), true)
+  assert.equal(c.shouldAutoClaimNow([stolen], ME, NOW + 1000, { pending, ready: true }), true)
 })
 
 test('a lapsed pending lease is released', () => {
   const pending = c.pendingClaimFromTask(claimed(), ME, NOW)
   assert.equal(c.reconcilePendingClaim(pending, [], NOW + 600000), null)
-  assert.equal(c.shouldAutoClaimNow([], ME, NOW + 600001, { pending }), true)
+  assert.equal(c.shouldAutoClaimNow([], ME, NOW + 600001, { pending, ready: true }), true)
 })
 
 test('pending match is by project AND id', () => {
@@ -94,9 +94,14 @@ test('effectiveTasks substitutes the server copy so the pending lease is heartbe
 })
 
 test('a stream known to be down pauses auto-claim; unknown does not', () => {
-  assert.equal(c.shouldAutoClaimNow([], ME, NOW, { streamUp: false }), false)
-  assert.equal(c.shouldAutoClaimNow([], ME, NOW, { streamUp: true }), true)
-  assert.equal(c.shouldAutoClaimNow([], ME, NOW, {}), true)
+  assert.equal(c.shouldAutoClaimNow([], ME, NOW, { ready: true, streamUp: false }), false)
+  assert.equal(c.shouldAutoClaimNow([], ME, NOW, { ready: true, streamUp: true }), true)
+  assert.equal(c.shouldAutoClaimNow([], ME, NOW, { ready: true }), true)
+})
+
+test('auto-claim requires explicit snapshot readiness', () => {
+  assert.equal(c.shouldAutoClaimNow([], ME, NOW), false)
+  assert.equal(c.shouldAutoClaimNow([], ME, NOW, { ready: false }), false)
 })
 
 test('the hook records its claim and gates auto-claim on it', async () => {
