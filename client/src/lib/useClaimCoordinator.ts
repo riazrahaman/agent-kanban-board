@@ -34,6 +34,12 @@ export type CoordinatorResult = {
   lastError: string | null
 }
 
+const EMPTY_RESULT: CoordinatorResult = {
+  lastHeartbeatCount: 0,
+  lastClaimedId: null,
+  lastError: null,
+}
+
 type ClaimPause = {
   agentId: string
   message: string
@@ -54,11 +60,7 @@ export function useClaimCoordinator({
   streamUp,
   authEpoch = 0,
 }: ClaimCoordinatorOptions): CoordinatorResult {
-  const [result, setResult] = useState<CoordinatorResult>({
-    lastHeartbeatCount: 0,
-    lastClaimedId: null,
-    lastError: null,
-  })
+  const [result, setResult] = useState(EMPTY_RESULT)
 
   // Keep one polling loop while the snapshot and board configuration change.
   const tasksRef = useRef(tasks)
@@ -71,6 +73,14 @@ export function useClaimCoordinator({
   const heldRef = useRef(new Map<string, HeldLease>())
   const leaseMsRef = useRef<number | undefined>(undefined)
   const pauseRef = useRef<ClaimPause | null>(null)
+  const bindingEpochRef = useRef(0)
+
+  useEffect(() => {
+    bindingEpochRef.current += 1
+    leaseMsRef.current = undefined
+    pauseRef.current = null
+    setResult(EMPTY_RESULT)
+  }, [agentId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -80,6 +90,8 @@ export function useClaimCoordinator({
 
     async function runOnce() {
       const { agentId: who, project, authEpoch } = optionsRef.current
+      const bindingEpoch = bindingEpochRef.current
+      const isCurrent = () => !stop && optionsRef.current.agentId === who && bindingEpochRef.current === bindingEpoch
       const pause = pauseRef.current
       const config = pause?.requestConfig
       if (pause && (pause.agentId !== who || (config && (config.project !== project || config.authEpoch !== authEpoch)))) {
@@ -96,15 +108,15 @@ export function useClaimCoordinator({
       let beat = 0
       let heartbeatError: string | null = null
       for (const task of toBeat) {
-        if (stop) return
+        if (!isCurrent()) return
         try {
           // Renew each lease in the task's own project.
           const renewed = await heartbeatTask(task.id, who, { project: task.project, signal })
-          if (stop) return
+          if (!isCurrent()) return
           beat += 1
-          heldRef.current = recordHeldLease(heldRef.current, renewed, who, Date.now())
+          heldRef.current = recordHeldLease(heldRef.current, renewed, who, Date.now(), leaseMsRef.current)
         } catch (err) {
-          if (stop) return
+          if (!isCurrent()) return
           if (isAbortError(err)) continue
           const msg = err instanceof Error ? err.message : String(err)
           const lost = isLostLeaseError(msg)
@@ -119,8 +131,8 @@ export function useClaimCoordinator({
       let claimError = pauseRef.current?.message ?? null
       const current = optionsRef.current
       // A configuration change during a heartbeat belongs to the next tick.
-      if (!stop && !pauseRef.current
-        && current.agentId === who && current.project === project && current.authEpoch === authEpoch
+      if (isCurrent() && !pauseRef.current
+        && current.project === project && current.authEpoch === authEpoch
         && shouldAutoClaimNow(tasksRef.current, who, Date.now(), {
           held: heldRef.current,
           ready: current.ready,
@@ -128,16 +140,16 @@ export function useClaimCoordinator({
         })) {
         try {
           const claimed = await nextClaim(who, { project, role: 'builder', signal })
-          if (stop) return
+          if (!isCurrent()) return
           if (claimed && claimed.assigned_agent !== who) {
             claimError = `Auto-claim paused: the server assigned the task to "${claimed.assigned_agent ?? 'unknown'}". Update the bound agent ID to resume.`
             pauseRef.current = { agentId: who, message: claimError }
           } else if (claimed) {
             claimedId = claimed.id
-            heldRef.current = recordHeldLease(heldRef.current, claimed, who, Date.now())
+            heldRef.current = recordHeldLease(heldRef.current, claimed, who, Date.now(), leaseMsRef.current)
           }
         } catch (err) {
-          if (stop) return
+          if (!isCurrent()) return
           if (!isAbortError(err)) {
             claimError = err instanceof Error ? err.message : 'next-claim failed'
             const status = err instanceof Error && 'status' in err ? err.status : undefined
@@ -149,7 +161,7 @@ export function useClaimCoordinator({
         }
       }
 
-      if (stop) return
+      if (!isCurrent()) return
       setResult((previous) => ({
         lastHeartbeatCount: beat,
         lastClaimedId: claimedId ?? previous.lastClaimedId,
