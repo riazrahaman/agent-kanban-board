@@ -221,11 +221,12 @@ export async function addComment(
 export async function heartbeatTask(
   id: string,
   agentId: string,
-  opts: MutationOptions = {},
+  opts: MutationOptions & { signal?: AbortSignal } = {},
 ): Promise<Task> {
   const project = opts.project
   const res = await fetch(withProject(`${API_BASE}/tasks/${id}/heartbeat`, project), {
     method: 'POST',
+    signal: opts.signal,
     headers: mutationHeaders({ ...opts, agentId }),
     body: JSON.stringify({ agent_id: agentId }),
    })
@@ -234,6 +235,7 @@ export async function heartbeatTask(
     try {
       body = await res.json()
      } catch {
+      opts.signal?.throwIfAborted()
       body = null
      }
      // A lease 409 carries a `reason` so callers can tell "not the holder" from
@@ -252,7 +254,7 @@ export async function heartbeatTask(
  */
 export async function nextClaim(
   agentId: string,
-  opts: { role?: string; project?: string } = {},
+  opts: { role?: string; project?: string; signal?: AbortSignal } = {},
 ): Promise<Task | null> {
   // A7 (v3.12.8): identity travels BOTH ways — `X-Agent-Id` is the header the
   // server trusts for a non-privileged credential, and the body `agent_id` stays
@@ -264,6 +266,7 @@ export async function nextClaim(
   const query = params.toString()
   const res = await fetch(`${API_BASE}/tasks/next-claim${query ? `?${query}` : ''}`, {
     method: 'POST',
+    signal: opts.signal,
     headers: mutationHeaders({ agentId }),
     body: JSON.stringify({ agent_id: agentId, ...(opts.role ? { role: opts.role } : {}) }),
     })
@@ -275,10 +278,11 @@ export async function nextClaim(
     try {
       body = await res.json()
      } catch {
+      opts.signal?.throwIfAborted()
       body = null
      }
      const detail = body ? ` (${body.reason || body.error || res.statusText})` : ` (${res.statusText})`
-    throw new Error(`next-claim failed (${res.status})${detail}`)
+    throw Object.assign(new Error(`next-claim failed (${res.status})${detail}`), { status: res.status })
    }
   return handleResponse<Task>(res)
 }
@@ -549,6 +553,7 @@ export function subscribeToDiffs(
     onSettings?: (settings: SettingsResponse) => void
     onTasks?: (tasks: Task[]) => void
     onError?: (reason: string) => void
+    onConnectionChange?: (connected: boolean) => void
   } = {},
 ): () => void {
   let source: EventSource | null = null
@@ -616,7 +621,9 @@ export function subscribeToDiffs(
       source = new EventSource(`${API_BASE}/events?${params.toString()}`)
       listen()
       source.addEventListener('open', () => {
+        if (cancelled) return
         retries = 0
+        opts.onConnectionChange?.(true)
       })
       source.onerror = () => {
         if (cancelled || !source) return
@@ -626,12 +633,16 @@ export function subscribeToDiffs(
         const delay = Math.min(30000, 1000 * 2 ** retries) + Math.floor(Math.random() * 500)
         retries += 1
         closeSource()
+        opts.onConnectionChange?.(false)
+        opts.onError?.('stream_disconnected')
         retryTimer = setTimeout(connect, delay)
       }
-    }).catch(() => {
+    }).catch((err) => {
       if (cancelled) return
       const delay = Math.min(30000, 1000 * 2 ** retries) + Math.floor(Math.random() * 500)
       retries += 1
+      opts.onConnectionChange?.(false)
+      opts.onError?.(err instanceof Error ? err.message : 'stream_ticket_failed')
       retryTimer = setTimeout(connect, delay)
     })
   }
@@ -646,17 +657,23 @@ export function subscribeToDiffs(
 }
 
 /**
- * PERF-01 — combined diff + settings board subscription. The default SSE mode
- * is now `diff` (no `?mode=snapshot`), and the server carries `event: settings`
- * on the same stream. This opens ONE EventSource that (i) applies `task.<kind>`
- * events to the local tasks array via `onDiffEvent`, and (ii) receives
- * `event: settings` via `onSettings`. The client relies on its own
- * `getTasks()` fetch for initial priming (no `?prime=1`).
+ * PERF-01 — one board stream for task diffs and settings. Each connection also
+ * requests a fresh task snapshot (`prime=1`) delivered before later diffs.
  */
 export function subscribeToBoard(
   onDiffEvent: (event: DiffEvent) => void,
   onSettings: (settings: SettingsResponse) => void,
-  { project, onTasks }: { project?: string; onTasks?: (tasks: Task[]) => void } = {},
+  {
+    project,
+    onTasks,
+    onConnectionChange,
+    onError,
+  }: {
+    project?: string
+    onTasks?: (tasks: Task[]) => void
+    onConnectionChange?: (connected: boolean) => void
+    onError?: (reason: string) => void
+  } = {},
 ): () => void {
-  return subscribeToDiffs(onDiffEvent, { project, onSettings, onTasks })
+  return subscribeToDiffs(onDiffEvent, { project, onSettings, onTasks, onConnectionChange, onError })
 }

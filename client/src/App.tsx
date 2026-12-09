@@ -46,6 +46,7 @@ import BugReportDialog from './components/BugReportDialog'
 import HeaderHelp from './components/HeaderHelp'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useClaimCoordinator } from './lib/useClaimCoordinator'
+import { hasCurrentBoardSnapshot, type BoardStreamSnapshot } from './lib/boardStream'
 import { useVisitCount } from './lib/useVisitCount'
 import { readStoredToken, writeStoredToken } from './lib/authToken'
 import { boardDetailsLocked, colourRefusedMessage, isDetailsLocked, lockIndicator, openKeyFor, readStoredUnlock, UNRECOGNISED_NOTE, writeStoredUnlock, type DetailStatus, type StoredUnlock } from './lib/detailLock'
@@ -81,6 +82,7 @@ export default function App() {
     const [openTaskId, setOpenTaskId] = useState<string | null>(null)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
+    const [streamSnapshot, setStreamSnapshot] = useState<BoardStreamSnapshot | null>(null)
 
      // §2.10: which board is shown, and whether we are on the portfolio view.
     const [project, setProject] = useState<string>(initialProject)
@@ -282,7 +284,10 @@ export default function App() {
     const coordinator = useClaimCoordinator({
       agentId: agentId || null,
       tasks,
+      ready: !loading,
+      authEpoch,
       projects: project ? [project] : undefined,
+      streamUp: hasCurrentBoardSnapshot(streamSnapshot, project, authEpoch),
        })
 
     // v2.17.0 (theme-auto): tri-state — 'auto' follows the OS preference and
@@ -338,6 +343,7 @@ export default function App() {
     const scope = project || undefined
     setLoading(true)
     setError(null)
+    setStreamSnapshot(null)
 
     // Apply a single diff event to the local tasks array by upsert.
     // Match on project + id; on removed/archived, drop it.
@@ -370,7 +376,14 @@ export default function App() {
     const unsubscribe = subscribeToBoard(applyDiff, applySettings, {
       project: scope,
       onTasks: (fresh) => {
-        if (!cancelled) { setTasks(fresh); setLoading(false) }
+        if (cancelled) return
+        setTasks(fresh)
+        setLoading(false)
+        setStreamSnapshot({ project, authEpoch })
+      },
+      onConnectionChange: (up) => {
+        // The socket can open before the new subscription has sent its snapshot.
+        if (!cancelled && !up) setStreamSnapshot(null)
       },
     })
 

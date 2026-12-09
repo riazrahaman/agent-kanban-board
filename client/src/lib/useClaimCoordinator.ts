@@ -2,196 +2,185 @@ import { useEffect, useRef, useState } from 'react'
 import type { Task } from '../types'
 import { heartbeatTask, nextClaim } from '../api'
 import {
+  dropHeldLease,
   effectiveTasks,
   heartbeatTargets,
   isLostLeaseError,
   observedLeaseWindowMs,
-  pendingClaimFromTask,
-  reconcilePendingClaim,
+  reconcileHeldLeases,
+  recordHeldLease,
   shouldAutoClaimNow,
-  type PendingClaim,
+  type HeldLease,
 } from './claimCoordinator'
-
-/**
- * Phase 2.2: the live claim coordinator hook.
- *
- * Given an agent id and the live task stream, this hook:
- *  1. Heartbeats every task the agent is actively holding (server resets the
- *     lease window on each renewal).
- *  2. Auto-claims the next eligible task when the agent is not holding anything.
- *
- * Pure decision logic lives in `claimCoordinator.ts` so this hook stays thin and
- * the decisions are covered by the `.test.mjs` unit tests.
- */
 
 export type ClaimCoordinatorOptions = {
   agentId: string | null
   tasks: Task[]
-       /** How often the tick fires. Default 5s. */
+  /** Whether the board has loaded a usable task snapshot. */
+  ready?: boolean
+  /** How often the tick fires. Default 5s. */
   intervalMs?: number
-      /** Which projects to participate in. Empty/undefined = all projects. */
+  /** Which projects to participate in. Empty/undefined = all projects. */
   projects?: string[]
-  /**
-   * Whether the live event stream is currently delivering. `false` pauses
-   * auto-claim (heartbeats continue); omitted means unknown and does not block.
-   */
+  /** Whether the live stream is delivering. An explicit false pauses auto-claim. */
   streamUp?: boolean
+  /** Changes when the board credentials change. */
+  authEpoch?: number
 }
 
 export type CoordinatorResult = {
-        /** Heartbeats that succeeded on the most recent tick. */
   lastHeartbeatCount: number
-        /** Id of the task most recently auto-claimed, if any. */
   lastClaimedId: string | null
-        /** Human-readable last coordination error, if any. */
   lastError: string | null
+}
+
+const EMPTY_RESULT: CoordinatorResult = {
+  lastHeartbeatCount: 0,
+  lastClaimedId: null,
+  lastError: null,
+}
+
+type ClaimPause = {
+  agentId: string
+  message: string
+  /** Request failures also reset on a project or credential change. */
+  requestConfig?: { project: string | undefined; authEpoch: number }
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError'
 }
 
 export function useClaimCoordinator({
   agentId,
   tasks,
+  ready,
   intervalMs = 5000,
   projects,
   streamUp,
+  authEpoch = 0,
 }: ClaimCoordinatorOptions): CoordinatorResult {
-        // State, not a ref: the header renders lastClaimedId / lastError, and a
-        // ref mutation never tells React to re-render, so the display only
-        // refreshed when something unrelated happened to re-render the tree.
-  const [result, setResult] = useState<CoordinatorResult>({
-    lastHeartbeatCount: 0,
-    lastClaimedId: null,
-    lastError: null,
-        })
+  const [result, setResult] = useState(EMPTY_RESULT)
 
-        // Keep the latest values reachable from a stable timer closure.
+  // Keep one polling loop while the snapshot and board configuration change.
   const tasksRef = useRef(tasks)
   tasksRef.current = tasks
 
-  const agentRef = useRef(agentId)
-  agentRef.current = agentId
+  const optionsRef = useRef({ agentId, project: projects?.[0], authEpoch, ready, streamUp })
+  optionsRef.current = { agentId, project: projects?.[0], authEpoch, ready, streamUp }
 
-  const projectsRef = useRef(projects)
-  projectsRef.current = projects
-
-  const streamUpRef = useRef(streamUp)
-  streamUpRef.current = streamUp
-
-        // COR-03: the last claim this coordinator made, held until the stream
-        // shows it (or its lease lapses / is lost). See PendingClaim.
-  const pendingRef = useRef<PendingClaim | null>(null)
-
-        // Running estimate of the server's lease TTL; see observedLeaseWindowMs.
+  // Keep live leases across project snapshots and stream outages.
+  const heldRef = useRef(new Map<string, HeldLease>())
   const leaseMsRef = useRef<number | undefined>(undefined)
+  const pauseRef = useRef<ClaimPause | null>(null)
+  const bindingEpochRef = useRef(0)
 
   useEffect(() => {
+    bindingEpochRef.current += 1
+    leaseMsRef.current = undefined
+    pauseRef.current = null
+    setResult(EMPTY_RESULT)
+  }, [agentId])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
     let stop = false
     let timer: ReturnType<typeof setTimeout> | null = null
 
-     async function runOnce() {
-       const who = agentRef.current
-        if (!who || stop) return
-        const proj = projectsRef.current?.length ? projectsRef.current[0] : undefined
-        const nowMs = Date.now()
-        // A pending claim belongs to the agent that made it; a rebinding drops it.
-        if (pendingRef.current && pendingRef.current.task.assigned_agent !== who) {
-          pendingRef.current = null
+    async function runOnce() {
+      const { agentId: who, project, authEpoch } = optionsRef.current
+      const bindingEpoch = bindingEpochRef.current
+      const isCurrent = () => !stop && optionsRef.current.agentId === who && bindingEpochRef.current === bindingEpoch
+      const pause = pauseRef.current
+      const config = pause?.requestConfig
+      if (pause && (pause.agentId !== who || (config && (config.project !== project || config.authEpoch !== authEpoch)))) {
+        pauseRef.current = null
+      }
+      if (!who || stop) return
+
+      const nowMs = Date.now()
+      heldRef.current = reconcileHeldLeases(heldRef.current, tasksRef.current, who, nowMs)
+      const known = effectiveTasks(tasksRef.current, heldRef.current)
+      leaseMsRef.current = observedLeaseWindowMs(known, who, nowMs, leaseMsRef.current)
+
+      const toBeat = heartbeatTargets(known, who, nowMs, { leaseMs: leaseMsRef.current })
+      let beat = 0
+      let heartbeatError: string | null = null
+      for (const task of toBeat) {
+        if (!isCurrent()) return
+        try {
+          // Renew each lease in the task's own project.
+          const renewed = await heartbeatTask(task.id, who, { project: task.project, signal })
+          if (!isCurrent()) return
+          beat += 1
+          heldRef.current = recordHeldLease(heldRef.current, renewed, who, Date.now(), leaseMsRef.current)
+        } catch (err) {
+          if (!isCurrent()) return
+          if (isAbortError(err)) continue
+          const msg = err instanceof Error ? err.message : String(err)
+          const lost = isLostLeaseError(msg)
+          if (lost || /\(404\)/.test(msg)) {
+            heldRef.current = dropHeldLease(heldRef.current, task.project, task.id)
+          }
+          if (!lost) heartbeatError = msg
         }
-        pendingRef.current = reconcilePendingClaim(pendingRef.current, tasksRef.current, nowMs)
-        const known = effectiveTasks(tasksRef.current, pendingRef.current)
-        leaseMsRef.current = observedLeaseWindowMs(
-          known, who, nowMs, leaseMsRef.current,
-          )
+      }
 
-              // 1. Heartbeat every task this agent is actively holding.
-        const toBeat = heartbeatTargets(known, who, nowMs, {
-          leaseMs: leaseMsRef.current,
-            })
-        let beat = 0
-        for (const task of toBeat) {
-          // A cancelled coordinator must stop MUTATING immediately, not merely
-          // stop rescheduling: `stop` was previously only consulted before
-          // setResult, so a discarded run kept issuing writes. React StrictMode
-          // mounts every effect twice in development, so the throwaway mount was
-          // claiming real tasks alongside the live one.
-          if (stop) return
-          try {
-            // Always the task's OWN project: gating this on the UI filter meant an
-            // unscoped board sent no scope at all, so every heartbeat for a task
-            // outside `default` 404'd and the lease lapsed.
-            const renewed = await heartbeatTask(task.id, who, { project: task.project })
-            beat += 1
-            const p = pendingRef.current
-            if (p && p.id === task.id && p.project === task.project) {
-              pendingRef.current = pendingClaimFromTask(renewed, who, Date.now()) ?? p
-            }
-                 } catch (err) {
-                  // A "not a lease holder" / "not claimed" hint means this lease
-                   // was reaped or stolen; drop it and let the auto-claim pass
-                   // pick up the orphaned task.
-              const msg = err instanceof Error ? err.message : String(err)
-              if (isLostLeaseError(msg)) {
-                const p = pendingRef.current
-                if (p && p.id === task.id && p.project === task.project) pendingRef.current = null
-                continue
-                     }
-              // Deep-review: a non-lost-lease failure (404 on a card deleted
-              // server-side) must not abort the WHOLE tick — the remaining
-              // leases still need their renewals.
-              if (stop) return
-              setResult((r) => ({ ...r, lastHeartbeatCount: beat, lastError: msg }))
-              continue
-                 }
-               }
-
-              // 2. If we are now idle, pull the next eligible task.
-        let claimedId: string | null = null
-        let claimError: string | null = null
-        if (!stop && shouldAutoClaimNow(tasksRef.current, who, Date.now(), {
-          pending: pendingRef.current,
-          streamUp: streamUpRef.current,
+      let claimedId: string | null = null
+      let claimError = pauseRef.current?.message ?? null
+      const current = optionsRef.current
+      // A configuration change during a heartbeat belongs to the next tick.
+      if (isCurrent() && !pauseRef.current
+        && current.project === project && current.authEpoch === authEpoch
+        && shouldAutoClaimNow(tasksRef.current, who, Date.now(), {
+          held: heldRef.current,
+          ready: current.ready,
+          streamUp: current.streamUp,
         })) {
-          try {
-            const claimed = await nextClaim(who, proj ? { project: proj, role: 'builder' } : { role: 'builder' })
-            if (claimed) {
-              claimedId = claimed.id
-              pendingRef.current = pendingClaimFromTask(claimed, who, Date.now())
+        try {
+          const claimed = await nextClaim(who, { project, role: 'builder', signal })
+          if (!isCurrent()) return
+          if (claimed && claimed.assigned_agent !== who) {
+            claimError = `Auto-claim paused: the server assigned the task to "${claimed.assigned_agent ?? 'unknown'}". Update the bound agent ID to resume.`
+            pauseRef.current = { agentId: who, message: claimError }
+          } else if (claimed) {
+            claimedId = claimed.id
+            heldRef.current = recordHeldLease(heldRef.current, claimed, who, Date.now(), leaseMsRef.current)
+          }
+        } catch (err) {
+          if (!isCurrent()) return
+          if (!isAbortError(err)) {
+            claimError = err instanceof Error ? err.message : 'next-claim failed'
+            const status = err instanceof Error && 'status' in err ? err.status : undefined
+            if (status === 400 || status === 401 || status === 403) {
+              claimError = `Auto-claim paused: ${claimError}. Update the agent ID, project, or board token to retry.`
+              pauseRef.current = { agentId: who, message: claimError, requestConfig: { project, authEpoch } }
             }
-                } catch (err) {
-              claimError = err instanceof Error ? err.message : 'next-claim failed'
-                 }
-               }
-
-        if (stop) return
-        setResult((r) => ({
-          lastHeartbeatCount: beat,
-          lastClaimedId: claimedId ?? r.lastClaimedId,
-          lastError: claimError,
-            }))
           }
+        }
+      }
 
-       async function loop() {
-         await runOnce()
-        if (stop) return
-          timer = setTimeout(loop, intervalMs)
-          }
-       loop()
+      if (!isCurrent()) return
+      setResult((previous) => ({
+        lastHeartbeatCount: beat,
+        lastClaimedId: claimedId ?? previous.lastClaimedId,
+        lastError: [claimError, heartbeatError].filter(Boolean).join(' · ') || null,
+      }))
+    }
 
-      return () => {
-        stop = true
-        if (timer) clearTimeout(timer)
-          }
-        // `agentId` is deliberately NOT a dependency. runOnce reads agentRef,
-        // which every render keeps current, so the loop does not need rebuilding
-        // when the binding changes — and rebuilding it was harmful: the teardown
-        // cannot cancel a nextClaim already in flight, so rebinding from
-        // 'builder-1' to 'builder-2' could let the old agent's claim land on a
-        // board that is no longer watching it. Nothing would then heartbeat that
-        // task and it sat claimed until the reaper took it back a full TTL later.
-        // One stable loop for the component's life; the next tick simply reads
-        // the new binding. Cost is up to one interval before a fresh binding
-        // acts, which for a 5s tick is not worth a teardown race.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-       }, [intervalMs])
+    async function loop() {
+      await runOnce()
+      if (!stop) timer = setTimeout(loop, intervalMs)
+    }
+    loop()
+
+    return () => {
+      stop = true
+      controller.abort()
+      if (timer) clearTimeout(timer)
+    }
+  }, [intervalMs])
 
   return result
 }
