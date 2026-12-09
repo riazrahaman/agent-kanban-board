@@ -30,9 +30,18 @@ globalThis.fetch = async (url, init = {}) => {
 }
 const sources = []
 globalThis.EventSource = class {
-  constructor(url) { this.url = url; sources.push(this) }
-  addEventListener() {}
-  removeEventListener() {}
+  constructor(url) { this.url = url; this._listeners = new Map(); sources.push(this) }
+  addEventListener(name, fn) {
+    if (!this._listeners.has(name)) this._listeners.set(name, [])
+    this._listeners.get(name).push(fn)
+  }
+  removeEventListener(name, fn) {
+    const list = this._listeners.get(name)
+    if (list) this._listeners.set(name, list.filter((f) => f !== fn))
+  }
+  emit(name, evt = {}) {
+    for (const fn of this._listeners.get(name) ?? []) fn(evt)
+  }
   close() {}
 }
 
@@ -58,4 +67,45 @@ test('stream-ticket mint sends the client role in the body and header', async ()
 test('stream-ticket mint without a project still sends the role', async () => {
   const body = JSON.parse((await mintVia()).init.body)
   assert.deepEqual(body, { role: 'builder' })
+})
+
+test('subscribeToBoard surfaces connection state on open and error', async () => {
+  sources.length = 0
+  const states = []
+  const errors = []
+  let closed = false
+  const stop = api.subscribeToBoard(() => {}, () => {}, {
+    project: 'alpha',
+    onConnectionChange: (up) => states.push(up),
+    onError: (reason) => errors.push(reason),
+  })
+  for (let i = 0; i < 20 && sources.length === 0; i += 1) await new Promise((r) => setTimeout(r, 5))
+  assert.ok(sources[0], 'EventSource opened')
+  sources[0].close = () => { closed = true }
+  sources[0].emit('open')
+  assert.deepEqual(states, [true])
+  sources[0].onerror()
+  stop()
+  assert.equal(closed, true, 'onerror closes the failed source before re-minting')
+  assert.deepEqual(states, [true, false])
+  assert.deepEqual(errors, ['stream_disconnected'])
+})
+
+test('subscribeToBoard resets connection state if EventSource errors after ticket fallback', async () => {
+  const prevFetch = globalThis.fetch
+  const states = []
+  sources.length = 0
+  globalThis.fetch = async () => new Response('down', { status: 503 })
+  try {
+    const stop = api.subscribeToBoard(() => {}, () => {}, {
+      onConnectionChange: (up) => states.push(up),
+    })
+    for (let i = 0; i < 20 && sources.length === 0; i += 1) await new Promise((r) => setTimeout(r, 5))
+    assert.ok(sources[0], 'falls back to ticketless EventSource when ticket mint fails')
+    sources[0].onerror()
+    stop()
+    assert.deepEqual(states, [false])
+  } finally {
+    globalThis.fetch = prevFetch
+  }
 })

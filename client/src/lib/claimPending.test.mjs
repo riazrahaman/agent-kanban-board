@@ -99,10 +99,59 @@ test('a stream known to be down pauses auto-claim; unknown does not', () => {
   assert.equal(c.shouldAutoClaimNow([], ME, NOW, {}), true)
 })
 
-test('the hook records its claim and gates auto-claim on it', async () => {
+test('reconcileHeldLeases survives project switches and keeps fresher heartbeat renewals', () => {
+  let held = c.recordHeldLease(new Map(), claimed({ project: 'alpha', id: 'a1' }), ME, NOW)
+  assert.equal(held.size, 1)
+
+  // Project switch: `tasks` now belongs to `beta`; `alpha/a1` stays held and keeps heartbeating.
+  const betaReady = [task({ project: 'beta', id: 'b1' })]
+  held = c.reconcileHeldLeases(held, betaReady, ME, NOW + 400000)
+  assert.equal(held.size, 1)
+  assert.equal(c.shouldAutoClaimNow(betaReady, ME, NOW + 400000, { held }), false)
+  const known = c.effectiveTasks(betaReady, held)
+  assert.deepEqual(c.heartbeatTargets(known, ME, NOW + 400000, { leaseMs: 600000 }), [{ id: 'a1', project: 'alpha' }])
+
+  // Heartbeat response renews `a1` to NOW + 1_000_000 (version stays 2 on server).
+  const renewed = claimed({
+    project: 'alpha', id: 'a1', version: 2,
+    claim_expires_at: new Date(NOW + 1000000).toISOString(),
+  })
+  held = c.recordHeldLease(held, renewed, ME, NOW + 400000)
+
+  // Returning to a stale `alpha` stream snapshot (pre-renewal expiry at version 2) keeps the fresher renewal.
+  const staleAlpha = [claimed({ project: 'alpha', id: 'a1', version: 2, claim_expires_at: new Date(NOW + 600000).toISOString() })]
+  held = c.reconcileHeldLeases(held, staleAlpha, ME, NOW + 650000)
+  assert.equal(held.size, 1)
+  assert.equal(c.shouldAutoClaimNow(staleAlpha, ME, NOW + 650000, { held }), false)
+
+  // A newer revision showing ownership lost drops the lease.
+  const stolen = [claimed({ project: 'alpha', id: 'a1', version: 3, assigned_agent: 'other' })]
+  held = c.reconcileHeldLeases(held, stolen, ME, NOW + 650000)
+  assert.equal(held.size, 0)
+  assert.equal(c.shouldAutoClaimNow(stolen, ME, NOW + 650000, { held }), true)
+})
+
+test('reconcileHeldLeases absorbs visible held cards and drops lapsed or rebound ones', () => {
+  const preExisting = claimed({ project: 'alpha', id: 'a2' })
+  let held = c.reconcileHeldLeases(new Map(), [preExisting], ME, NOW + 1000)
+  assert.equal(held.size, 1)
+  // Switching to beta before the first heartbeat still keeps a2 held.
+  held = c.reconcileHeldLeases(held, [task({ project: 'beta', id: 'b2' })], ME, NOW + 2000)
+  assert.equal(held.size, 1)
+  // Rebinding to another agent drops it.
+  assert.equal(c.reconcileHeldLeases(held, [], 'other-agent', NOW + 2000).size, 0)
+  // Lapsing drops it.
+  assert.equal(c.reconcileHeldLeases(held, [], ME, NOW + 600000).size, 0)
+  // Explicit dropHeldLease removes only the matching (project, id).
+  assert.equal(c.dropHeldLease(held, 'beta', 'a2').size, 1)
+  assert.equal(c.dropHeldLease(held, 'alpha', 'a2').size, 0)
+})
+
+test('the hook records its claim and gates auto-claim on held leases', async () => {
   const src = await readFile(join(__dirname, 'useClaimCoordinator.ts'), 'utf8')
-  assert.match(src, /pendingRef\.current = pendingClaimFromTask\(claimed, who/)
-  assert.match(src, /shouldAutoClaimNow\(tasksRef\.current, who, Date\.now\(\), \{\s*pending: pendingRef\.current/)
+  assert.match(src, /heldRef\.current = recordHeldLease\(heldRef\.current, renewed, who/)
+  assert.match(src, /heldRef\.current = recordHeldLease\(heldRef\.current, claimed, who/)
+  assert.match(src, /shouldAutoClaimNow\(tasksRef\.current, who, Date\.now\(\), \{\s*held: heldRef\.current/)
   assert.match(src, /heartbeatTargets\(known, who/)
   assert.doesNotMatch(src, /\bshouldAutoClaim\(/, 'the stream-only decision is no longer used by the hook')
 })

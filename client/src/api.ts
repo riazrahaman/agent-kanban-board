@@ -549,6 +549,7 @@ export function subscribeToDiffs(
     onSettings?: (settings: SettingsResponse) => void
     onTasks?: (tasks: Task[]) => void
     onError?: (reason: string) => void
+    onConnectionChange?: (connected: boolean) => void
   } = {},
 ): () => void {
   let source: EventSource | null = null
@@ -616,7 +617,9 @@ export function subscribeToDiffs(
       source = new EventSource(`${API_BASE}/events?${params.toString()}`)
       listen()
       source.addEventListener('open', () => {
+        if (cancelled) return
         retries = 0
+        opts.onConnectionChange?.(true)
       })
       source.onerror = () => {
         if (cancelled || !source) return
@@ -626,12 +629,16 @@ export function subscribeToDiffs(
         const delay = Math.min(30000, 1000 * 2 ** retries) + Math.floor(Math.random() * 500)
         retries += 1
         closeSource()
+        opts.onConnectionChange?.(false)
+        opts.onError?.('stream_disconnected')
         retryTimer = setTimeout(connect, delay)
       }
-    }).catch(() => {
+    }).catch((err) => {
       if (cancelled) return
       const delay = Math.min(30000, 1000 * 2 ** retries) + Math.floor(Math.random() * 500)
       retries += 1
+      opts.onConnectionChange?.(false)
+      opts.onError?.(err instanceof Error ? err.message : 'stream_ticket_failed')
       retryTimer = setTimeout(connect, delay)
     })
   }
@@ -656,7 +663,17 @@ export function subscribeToDiffs(
 export function subscribeToBoard(
   onDiffEvent: (event: DiffEvent) => void,
   onSettings: (settings: SettingsResponse) => void,
-  { project, onTasks }: { project?: string; onTasks?: (tasks: Task[]) => void } = {},
+  {
+    project,
+    onTasks,
+    onConnectionChange,
+    onError,
+  }: {
+    project?: string
+    onTasks?: (tasks: Task[]) => void
+    onConnectionChange?: (connected: boolean) => void
+    onError?: (reason: string) => void
+  } = {},
 ): () => void {
-  return subscribeToDiffs(onDiffEvent, { project, onSettings, onTasks })
+  return subscribeToDiffs(onDiffEvent, { project, onSettings, onTasks, onConnectionChange, onError })
 }
