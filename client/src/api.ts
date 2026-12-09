@@ -553,6 +553,7 @@ export function subscribeToDiffs(
     onSettings?: (settings: SettingsResponse) => void
     onTasks?: (tasks: Task[]) => void
     onError?: (reason: string) => void
+    onConnectionChange?: (connected: boolean) => void
   } = {},
 ): () => void {
   let source: EventSource | null = null
@@ -620,7 +621,9 @@ export function subscribeToDiffs(
       source = new EventSource(`${API_BASE}/events?${params.toString()}`)
       listen()
       source.addEventListener('open', () => {
+        if (cancelled) return
         retries = 0
+        opts.onConnectionChange?.(true)
       })
       source.onerror = () => {
         if (cancelled || !source) return
@@ -630,12 +633,16 @@ export function subscribeToDiffs(
         const delay = Math.min(30000, 1000 * 2 ** retries) + Math.floor(Math.random() * 500)
         retries += 1
         closeSource()
+        opts.onConnectionChange?.(false)
+        opts.onError?.('stream_disconnected')
         retryTimer = setTimeout(connect, delay)
       }
-    }).catch(() => {
+    }).catch((err) => {
       if (cancelled) return
       const delay = Math.min(30000, 1000 * 2 ** retries) + Math.floor(Math.random() * 500)
       retries += 1
+      opts.onConnectionChange?.(false)
+      opts.onError?.(err instanceof Error ? err.message : 'stream_ticket_failed')
       retryTimer = setTimeout(connect, delay)
     })
   }
@@ -650,17 +657,23 @@ export function subscribeToDiffs(
 }
 
 /**
- * PERF-01 — combined diff + settings board subscription. The default SSE mode
- * is now `diff` (no `?mode=snapshot`), and the server carries `event: settings`
- * on the same stream. This opens ONE EventSource that (i) applies `task.<kind>`
- * events to the local tasks array via `onDiffEvent`, and (ii) receives
- * `event: settings` via `onSettings`. The client relies on its own
- * `getTasks()` fetch for initial priming (no `?prime=1`).
+ * PERF-01 — one board stream for task diffs and settings. Each connection also
+ * requests a fresh task snapshot (`prime=1`) delivered before later diffs.
  */
 export function subscribeToBoard(
   onDiffEvent: (event: DiffEvent) => void,
   onSettings: (settings: SettingsResponse) => void,
-  { project, onTasks }: { project?: string; onTasks?: (tasks: Task[]) => void } = {},
+  {
+    project,
+    onTasks,
+    onConnectionChange,
+    onError,
+  }: {
+    project?: string
+    onTasks?: (tasks: Task[]) => void
+    onConnectionChange?: (connected: boolean) => void
+    onError?: (reason: string) => void
+  } = {},
 ): () => void {
-  return subscribeToDiffs(onDiffEvent, { project, onSettings, onTasks })
+  return subscribeToDiffs(onDiffEvent, { project, onSettings, onTasks, onConnectionChange, onError })
 }

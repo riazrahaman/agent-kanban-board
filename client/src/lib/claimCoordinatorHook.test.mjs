@@ -88,7 +88,7 @@ test('with the stream delivering nothing, the hook claims once and then holds', 
   assert.equal(claims, 1, 'one claim, not one per tick')
 })
 
-test('a lost lease releases the pending claim so the next tick claims again', async () => {
+test('a lost lease releases the held claim so the next tick claims again', async () => {
   let claims = 0
   globalThis.__api = {
     nextClaim: async () => {
@@ -110,7 +110,7 @@ test('streamUp=false pauses auto-claim', async () => {
     nextClaim: async () => claimedTask(`t${(claims += 1)}`),
     heartbeatTask: async (id) => claimedTask(id),
   }
-  const h = mount({ agentId: AGENT, tasks: [], ready: true, intervalMs: 5, streamUp: false })
+  const h = mount({ agentId: AGENT, tasks: [], ready: true, intervalMs: 5, ready: true, streamUp: false })
   await sleep(40)
   h.unmount()
   assert.equal(claims, 0)
@@ -269,4 +269,173 @@ test('an AbortError is silent and transient claim failures still retry', async (
   await sleep(120)
   assert.equal(claims, 3)
   assert.equal(h.render(props).lastClaimedId, 'recovered')
+})
+test('switching project keeps heartbeating the held card and does not claim a second one', async (t) => {
+  let claims = 0
+  const beatProjects = []
+  let inBeta = false
+  let beatsAfterSwitch = 0
+  const alphaTask = (ttlMs = 80) => ({
+    ...claimedTask('alpha-1'),
+    project: 'alpha',
+    claim_lease_ms: 200,
+    claim_expires_at: new Date(Date.now() + ttlMs).toISOString(),
+  })
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      return alphaTask(80)
+    },
+    heartbeatTask: async (id, _who, opts) => {
+      beatProjects.push({ id, project: opts?.project })
+      if (inBeta) beatsAfterSwitch += 1
+      return alphaTask(80)
+    },
+  }
+  const h = mount({ agentId: AGENT, tasks: [], projects: ['alpha'], intervalMs: 5, ready: true, streamUp: true })
+  t.after(h.unmount)
+  await sleep(20)
+  // Stream catches up in alpha before user switches to beta.
+  h.render({ agentId: AGENT, tasks: [alphaTask(80)], projects: ['alpha'], intervalMs: 5, ready: true, streamUp: true })
+  await sleep(15)
+  // User switches to beta: alpha-1 leaves `tasks`, beta has an unclaimed READY card.
+  inBeta = true
+  const betaReady = {
+    id: 'beta-1', project: 'beta', title: 'beta-1', status: 'READY', version: 1,
+    assigned_agent: null, claim_expires_at: null,
+  }
+  h.render({ agentId: AGENT, tasks: [betaReady], projects: ['beta'], intervalMs: 5, ready: true, streamUp: true })
+  await sleep(60)
+  assert.equal(claims, 1, 'must not claim a second card after switching project')
+  assert.ok(beatsAfterSwitch >= 1, `expected heartbeats to continue in alpha after switching to beta, got ${beatsAfterSwitch}`)
+  assert.ok(beatProjects.every((b) => b.id === 'alpha-1' && b.project === 'alpha'))
+})
+
+test('stream outage with a live lease never claims a second card and stores every heartbeat renewal', async (t) => {
+  let claims = 0
+  let beats = 0
+  const preExisting = {
+    ...claimedTask('live-1'),
+    project: 'alpha',
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 40).toISOString(),
+  }
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      return claimedTask(`unexpected-${claims}`)
+    },
+    heartbeatTask: async (id) => {
+      beats += 1
+      return {
+        ...preExisting,
+        id,
+        claim_expires_at: new Date(Date.now() + 600000).toISOString(),
+      }
+    },
+  }
+  // Pre-existing card (not from nextClaim) is near expiry; first heartbeat renews it.
+  const h = mount({ agentId: AGENT, tasks: [preExisting], intervalMs: 5, ready: true, streamUp: true })
+  t.after(h.unmount)
+  await sleep(25)
+  assert.equal(beats, 1, 'renewed once and stored fresh expiry so it does not spam heartbeats')
+  // Stream drops while tasks still holds the stale pre-renewal copy whose old expiry lapses.
+  h.render({ agentId: AGENT, tasks: [preExisting], intervalMs: 5, ready: true, streamUp: false })
+  await sleep(50)
+  // Stream recovers with stale copy still in tasks: stored renewal still keeps lease live.
+  h.render({ agentId: AGENT, tasks: [preExisting], intervalMs: 5, ready: true, streamUp: true })
+  await sleep(25)
+  assert.equal(claims, 0, 'stream outage with a live lease must never claim a second card')
+  assert.equal(beats, 1, 'stored renewal prevents repeated heartbeats while stream copy is stale')
+})
+
+test('a project switch during an outage renews the old lease and stays idle after the new snapshot', async (t) => {
+  const heartbeats = []
+  const claims = []
+  const alpha = {
+    ...claimedTask('held'),
+    project: 'alpha',
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+  }
+  globalThis.__api = {
+    nextClaim: async (_, opts) => { claims.push(opts.project); return null },
+    heartbeatTask: async (id, _, opts) => {
+      heartbeats.push([id, opts.project])
+      return { ...alpha, claim_expires_at: new Date(Date.now() + 600000).toISOString() }
+    },
+  }
+  const props = { agentId: AGENT, tasks: [alpha], projects: ['alpha'], intervalMs: 5, ready: true, streamUp: true }
+  const h = mount(props)
+  t.after(h.unmount)
+
+  const switching = { ...props, tasks: [], projects: ['beta'], ready: false, streamUp: false }
+  h.render(switching)
+  await sleep(25)
+  assert.deepEqual(heartbeats, [['held', 'alpha']])
+  assert.deepEqual(claims, [])
+
+  h.render({ ...switching, ready: true, streamUp: true })
+  await sleep(25)
+  assert.deepEqual(claims, [])
+})
+
+test('a mismatch after a held lease is lost stays paused across a project switch and reconnect', async (t) => {
+  const claims = []
+  const bound = 'bound-agent'
+  const nearExpiry = {
+    ...claimedTask('held'),
+    project: 'alpha',
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+  }
+  globalThis.__api = {
+    nextClaim: async (who, opts) => {
+      claims.push([who, opts.project])
+      if (claims.length === 1) return nearExpiry
+      return { ...claimedTask('new'), project: opts.project, assigned_agent: bound }
+    },
+    heartbeatTask: async () => { throw new Error('heartbeat failed (409) (progress_stalled)') },
+  }
+  const props = { agentId: AGENT, tasks: [], projects: ['alpha'], intervalMs: 5, ready: true, streamUp: true }
+  const h = mount(props)
+  t.after(h.unmount)
+
+  await sleep(25)
+  assert.deepEqual(claims, [[AGENT, 'alpha'], [AGENT, 'alpha']])
+  const next = { ...props, projects: ['beta'] }
+  h.render({ ...next, ready: false, streamUp: false })
+  await sleep(25)
+  assert.match(h.render(next).lastError ?? '', /bound-agent/)
+  await sleep(25)
+  assert.equal(claims.length, 2)
+
+  h.render({ ...next, agentId: bound })
+  await sleep(25)
+  assert.deepEqual(claims[2], [bound, 'beta'])
+  assert.equal(claims.length, 3)
+})
+
+test('opening a connection after a project switch still requires its snapshot', async (t) => {
+  const projects = []
+  globalThis.__api = {
+    nextClaim: async (_, opts) => {
+      projects.push(opts.project)
+      return { ...claimedTask('new'), project: opts.project }
+    },
+  }
+  const props = { agentId: AGENT, tasks: [], projects: ['alpha'], intervalMs: 5, ready: false, streamUp: false }
+  const h = mount(props)
+  t.after(h.unmount)
+
+  const next = { ...props, projects: ['beta'] }
+  h.render({ ...next, ready: true })
+  await sleep(25)
+  h.render({ ...next, streamUp: true })
+  await sleep(25)
+  assert.deepEqual(projects, [])
+
+  h.render({ ...next, ready: true, streamUp: true })
+  await sleep(25)
+  assert.deepEqual(projects, ['beta'])
 })

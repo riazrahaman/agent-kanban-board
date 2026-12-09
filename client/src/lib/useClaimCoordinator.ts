@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import type { Task } from '../types'
 import { heartbeatTask, nextClaim } from '../api'
 import {
+  dropHeldLease,
   effectiveTasks,
   heartbeatTargets,
   isLostLeaseError,
   observedLeaseWindowMs,
-  pendingClaimFromTask,
-  reconcilePendingClaim,
+  reconcileHeldLeases,
+  recordHeldLease,
   shouldAutoClaimNow,
-  type PendingClaim,
+  type HeldLease,
 } from './claimCoordinator'
 
 export type ClaimCoordinatorOptions = {
@@ -66,8 +67,8 @@ export function useClaimCoordinator({
   const optionsRef = useRef({ agentId, project: projects?.[0], authEpoch, ready, streamUp })
   optionsRef.current = { agentId, project: projects?.[0], authEpoch, ready, streamUp }
 
-  // Hold a newly claimed lease until the stream catches up or the lease is lost.
-  const pendingRef = useRef<PendingClaim | null>(null)
+  // Keep live leases across project snapshots and stream outages.
+  const heldRef = useRef(new Map<string, HeldLease>())
   const leaseMsRef = useRef<number | undefined>(undefined)
   const pauseRef = useRef<ClaimPause | null>(null)
 
@@ -87,11 +88,8 @@ export function useClaimCoordinator({
       if (!who || stop) return
 
       const nowMs = Date.now()
-      if (pendingRef.current && pendingRef.current.task.assigned_agent !== who) {
-        pendingRef.current = null
-      }
-      pendingRef.current = reconcilePendingClaim(pendingRef.current, tasksRef.current, nowMs)
-      const known = effectiveTasks(tasksRef.current, pendingRef.current)
+      heldRef.current = reconcileHeldLeases(heldRef.current, tasksRef.current, who, nowMs)
+      const known = effectiveTasks(tasksRef.current, heldRef.current)
       leaseMsRef.current = observedLeaseWindowMs(known, who, nowMs, leaseMsRef.current)
 
       const toBeat = heartbeatTargets(known, who, nowMs, { leaseMs: leaseMsRef.current })
@@ -104,22 +102,16 @@ export function useClaimCoordinator({
           const renewed = await heartbeatTask(task.id, who, { project: task.project, signal })
           if (stop) return
           beat += 1
-          const pending = pendingRef.current
-          if (pending && pending.id === task.id && pending.project === task.project) {
-            pendingRef.current = pendingClaimFromTask(renewed, who, Date.now()) ?? pending
-          }
+          heldRef.current = recordHeldLease(heldRef.current, renewed, who, Date.now())
         } catch (err) {
           if (stop) return
           if (isAbortError(err)) continue
           const msg = err instanceof Error ? err.message : String(err)
-          if (isLostLeaseError(msg)) {
-            const pending = pendingRef.current
-            if (pending && pending.id === task.id && pending.project === task.project) {
-              pendingRef.current = null
-            }
-          } else {
-            heartbeatError = msg
+          const lost = isLostLeaseError(msg)
+          if (lost || /\(404\)/.test(msg)) {
+            heldRef.current = dropHeldLease(heldRef.current, task.project, task.id)
           }
+          if (!lost) heartbeatError = msg
         }
       }
 
@@ -130,7 +122,7 @@ export function useClaimCoordinator({
       if (!stop && !pauseRef.current
         && current.agentId === who && current.project === project && current.authEpoch === authEpoch
         && shouldAutoClaimNow(tasksRef.current, who, Date.now(), {
-          pending: pendingRef.current,
+          held: heldRef.current,
           ready: current.ready,
           streamUp: current.streamUp,
         })) {
@@ -142,7 +134,7 @@ export function useClaimCoordinator({
             pauseRef.current = { agentId: who, message: claimError }
           } else if (claimed) {
             claimedId = claimed.id
-            pendingRef.current = pendingClaimFromTask(claimed, who, Date.now())
+            heldRef.current = recordHeldLease(heldRef.current, claimed, who, Date.now())
           }
         } catch (err) {
           if (stop) return
