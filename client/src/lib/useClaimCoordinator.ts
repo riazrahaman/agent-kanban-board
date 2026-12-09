@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { Task } from '../types'
 import { heartbeatTask, nextClaim } from '../api'
 import {
+  dropHeldLease,
   effectiveTasks,
   heartbeatTargets,
   isLostLeaseError,
   observedLeaseWindowMs,
-  pendingClaimFromTask,
-  reconcilePendingClaim,
+  reconcileHeldLeases,
+  recordHeldLease,
   shouldAutoClaimNow,
   type PendingClaim,
 } from './claimCoordinator'
@@ -76,9 +77,10 @@ export function useClaimCoordinator({
   const streamUpRef = useRef(streamUp)
   streamUpRef.current = streamUp
 
-        // COR-03: the last claim this coordinator made, held until the stream
-        // shows it (or its lease lapses / is lost). See PendingClaim.
-  const pendingRef = useRef<PendingClaim | null>(null)
+        // Held leases tracked independent of the project-scoped `tasks` list
+        // (kept until lost on the server or lapsed) so project switches and
+        // stream outages do not orphan leases or trigger duplicate claims.
+  const heldRef = useRef<Map<string, PendingClaim>>(new Map())
 
         // Running estimate of the server's lease TTL; see observedLeaseWindowMs.
   const leaseMsRef = useRef<number | undefined>(undefined)
@@ -92,12 +94,8 @@ export function useClaimCoordinator({
         if (!who || stop) return
         const proj = projectsRef.current?.length ? projectsRef.current[0] : undefined
         const nowMs = Date.now()
-        // A pending claim belongs to the agent that made it; a rebinding drops it.
-        if (pendingRef.current && pendingRef.current.task.assigned_agent !== who) {
-          pendingRef.current = null
-        }
-        pendingRef.current = reconcilePendingClaim(pendingRef.current, tasksRef.current, nowMs)
-        const known = effectiveTasks(tasksRef.current, pendingRef.current)
+        heldRef.current = reconcileHeldLeases(heldRef.current, tasksRef.current, who, nowMs)
+        const known = effectiveTasks(tasksRef.current, heldRef.current)
         leaseMsRef.current = observedLeaseWindowMs(
           known, who, nowMs, leaseMsRef.current,
           )
@@ -120,20 +118,19 @@ export function useClaimCoordinator({
             // outside `default` 404'd and the lease lapsed.
             const renewed = await heartbeatTask(task.id, who, { project: task.project })
             beat += 1
-            const p = pendingRef.current
-            if (p && p.id === task.id && p.project === task.project) {
-              pendingRef.current = pendingClaimFromTask(renewed, who, Date.now()) ?? p
-            }
+            heldRef.current = recordHeldLease(heldRef.current, renewed, who, Date.now())
                  } catch (err) {
                   // A "not a lease holder" / "not claimed" hint means this lease
                    // was reaped or stolen; drop it and let the auto-claim pass
                    // pick up the orphaned task.
               const msg = err instanceof Error ? err.message : String(err)
               if (isLostLeaseError(msg)) {
-                const p = pendingRef.current
-                if (p && p.id === task.id && p.project === task.project) pendingRef.current = null
+                heldRef.current = dropHeldLease(heldRef.current, task.project, task.id)
                 continue
                      }
+              if (/\(404\)/.test(msg)) {
+                heldRef.current = dropHeldLease(heldRef.current, task.project, task.id)
+              }
               // Deep-review: a non-lost-lease failure (404 on a card deleted
               // server-side) must not abort the WHOLE tick — the remaining
               // leases still need their renewals.
@@ -147,14 +144,14 @@ export function useClaimCoordinator({
         let claimedId: string | null = null
         let claimError: string | null = null
         if (!stop && shouldAutoClaimNow(tasksRef.current, who, Date.now(), {
-          pending: pendingRef.current,
+          held: heldRef.current,
           streamUp: streamUpRef.current,
         })) {
           try {
             const claimed = await nextClaim(who, proj ? { project: proj, role: 'builder' } : { role: 'builder' })
             if (claimed) {
               claimedId = claimed.id
-              pendingRef.current = pendingClaimFromTask(claimed, who, Date.now())
+              heldRef.current = recordHeldLease(heldRef.current, claimed, who, Date.now())
             }
                 } catch (err) {
               claimError = err instanceof Error ? err.message : 'next-claim failed'

@@ -115,3 +115,82 @@ test('streamUp=false pauses auto-claim', async () => {
   h.unmount()
   assert.equal(claims, 0)
 })
+
+test('switching project keeps heartbeating the held card and does not claim a second one', async () => {
+  let claims = 0
+  const beatProjects = []
+  let inBeta = false
+  let beatsAfterSwitch = 0
+  const alphaTask = (ttlMs = 80) => ({
+    ...claimedTask('alpha-1'),
+    project: 'alpha',
+    claim_lease_ms: 200,
+    claim_expires_at: new Date(Date.now() + ttlMs).toISOString(),
+  })
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      return alphaTask(80)
+    },
+    heartbeatTask: async (id, _who, opts) => {
+      beatProjects.push({ id, project: opts?.project })
+      if (inBeta) beatsAfterSwitch += 1
+      return alphaTask(80)
+    },
+  }
+  const h = mount({ agentId: AGENT, tasks: [], projects: ['alpha'], intervalMs: 5, streamUp: true })
+  await sleep(20)
+  // Stream catches up in alpha before user switches to beta.
+  h.render({ agentId: AGENT, tasks: [alphaTask(80)], projects: ['alpha'], intervalMs: 5, streamUp: true })
+  await sleep(15)
+  // User switches to beta: alpha-1 leaves `tasks`, beta has an unclaimed READY card.
+  inBeta = true
+  const betaReady = {
+    id: 'beta-1', project: 'beta', title: 'beta-1', status: 'READY', version: 1,
+    assigned_agent: null, claim_expires_at: null,
+  }
+  h.render({ agentId: AGENT, tasks: [betaReady], projects: ['beta'], intervalMs: 5, streamUp: true })
+  await sleep(60)
+  h.unmount()
+  assert.equal(claims, 1, 'must not claim a second card after switching project')
+  assert.ok(beatsAfterSwitch >= 1, `expected heartbeats to continue in alpha after switching to beta, got ${beatsAfterSwitch}`)
+  assert.ok(beatProjects.every((b) => b.id === 'alpha-1' && b.project === 'alpha'))
+})
+
+test('stream outage with a live lease never claims a second card and stores every heartbeat renewal', async () => {
+  let claims = 0
+  let beats = 0
+  const preExisting = {
+    ...claimedTask('live-1'),
+    project: 'alpha',
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 40).toISOString(),
+  }
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      return claimedTask(`unexpected-${claims}`)
+    },
+    heartbeatTask: async (id) => {
+      beats += 1
+      return {
+        ...preExisting,
+        id,
+        claim_expires_at: new Date(Date.now() + 600000).toISOString(),
+      }
+    },
+  }
+  // Pre-existing card (not from nextClaim) is near expiry; first heartbeat renews it.
+  const h = mount({ agentId: AGENT, tasks: [preExisting], intervalMs: 5, streamUp: true })
+  await sleep(25)
+  assert.equal(beats, 1, 'renewed once and stored fresh expiry so it does not spam heartbeats')
+  // Stream drops while tasks still holds the stale pre-renewal copy whose old expiry lapses.
+  h.render({ agentId: AGENT, tasks: [preExisting], intervalMs: 5, streamUp: false })
+  await sleep(50)
+  // Stream recovers with stale copy still in tasks: stored renewal still keeps lease live.
+  h.render({ agentId: AGENT, tasks: [preExisting], intervalMs: 5, streamUp: true })
+  await sleep(25)
+  h.unmount()
+  assert.equal(claims, 0, 'stream outage with a live lease must never claim a second card')
+  assert.equal(beats, 1, 'stored renewal prevents repeated heartbeats while stream copy is stale')
+})

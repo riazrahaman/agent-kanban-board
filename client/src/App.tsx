@@ -81,6 +81,7 @@ export default function App() {
     const [openTaskId, setOpenTaskId] = useState<string | null>(null)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
+    const [streamUp, setStreamUp] = useState(false)
 
      // §2.10: which board is shown, and whether we are on the portfolio view.
     const [project, setProject] = useState<string>(initialProject)
@@ -283,6 +284,7 @@ export default function App() {
       agentId: agentId || null,
       tasks,
       projects: project ? [project] : undefined,
+      streamUp,
        })
 
     // v2.17.0 (theme-auto): tri-state — 'auto' follows the OS preference and
@@ -338,6 +340,7 @@ export default function App() {
     const scope = project || undefined
     setLoading(true)
     setError(null)
+    setStreamUp(false)
 
     // Apply a single diff event to the local tasks array by upsert.
     // Match on project + id; on removed/archived, drop it.
@@ -370,7 +373,10 @@ export default function App() {
     const unsubscribe = subscribeToBoard(applyDiff, applySettings, {
       project: scope,
       onTasks: (fresh) => {
-        if (!cancelled) { setTasks(fresh); setLoading(false) }
+        if (!cancelled) { setTasks(fresh); setLoading(false); setStreamUp(true) }
+      },
+      onConnectionChange: (up) => {
+        if (!cancelled) setStreamUp(up)
       },
     })
 
