@@ -1,5 +1,7 @@
 import type { Task } from '../types'
 
+const DEFAULT_LEASE_MS = 600000
+
 /**
  * Phase 2.2: client-side claim coordination.
  *
@@ -94,7 +96,7 @@ export function needsHeartbeat(
   // v2.12.0: a card may carry its own lease window (`claim_lease_ms`), chosen at
   // claim time; prefer it over the configured global default so a long-window
   // claim is not under-heartbeated.
-  const windowMs = task.claim_lease_ms ?? config.leaseMs ?? 600000
+  const windowMs = task.claim_lease_ms ?? config.leaseMs ?? DEFAULT_LEASE_MS
   return remaining <= fraction * windowMs
 }
 
@@ -203,15 +205,20 @@ export type HeldLease = {
   task: Task
 }
 
-function heldLeaseFromTask(task: Task, agentId: string, nowMs: number): HeldLease | null {
+function heldLeaseFromTask(task: Task, agentId: string, nowMs: number, fallbackMs?: number): HeldLease | null {
+  if (task.assigned_agent !== agentId) return null
   const remaining = leaseRemainingMs(task, nowMs)
-  if (task.assigned_agent !== agentId || remaining === null || remaining <= 0) return null
+  const hasLiveExpiry = remaining !== null && remaining > 0
+  const duration = hasLiveExpiry ? remaining : fallbackMs
+  if (duration === undefined) return null
+  const expiresAtMs = nowMs + duration
   return {
     project: task.project,
     id: task.id,
-    expiresAtMs: nowMs + remaining,
+    expiresAtMs,
     version: typeof task.version === 'number' ? task.version : 0,
-    task,
+    // Heartbeat scheduling reads the deadline on the task copy too.
+    task: hasLiveExpiry ? task : { ...task, claim_expires_at: new Date(expiresAtMs).toISOString() },
   }
 }
 
@@ -222,20 +229,21 @@ export function leaseKey(project: string, id: string): string {
 
 /**
  * Records or refreshes a held lease from a `nextClaim` or `heartbeatTask`
- * response. Returns a new map so state updates stay pure and testable.
+ * response. A successful response establishes a lease even if its deadline is
+ * missing. Stream snapshots use their actual deadlines during reconciliation.
  */
 export function recordHeldLease(
   held: ReadonlyMap<string, HeldLease>,
   task: Task | null | undefined,
   agentId: string,
   nowMs: number,
+  observedLeaseMs?: number,
 ): Map<string, HeldLease> {
   const next = new Map(held)
   if (!task) return next
-  const key = leaseKey(task.project, task.id)
-  const entry = heldLeaseFromTask(task, agentId, nowMs)
-  if (entry) next.set(key, entry)
-  else next.delete(key)
+  const fallbackMs = task.claim_lease_ms ?? observedLeaseMs ?? DEFAULT_LEASE_MS
+  const entry = heldLeaseFromTask(task, agentId, nowMs, fallbackMs)
+  if (entry) next.set(leaseKey(entry.project, entry.id), entry)
   return next
 }
 

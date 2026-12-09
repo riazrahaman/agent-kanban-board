@@ -3,7 +3,7 @@
 // every tick. Pure decision logic, bundled from TS at test time.
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -46,9 +46,9 @@ test('recordHeldLease records project, id, version and lease expiry', () => {
   assert.equal(c.recordHeldLease(new Map(), claimed({ assigned_agent: 'other' }), ME, NOW).size, 0)
   assert.equal(c.recordHeldLease(new Map(), null, ME, NOW).size, 0)
   const withoutExpiry = claimed({ claim_expires_at: null })
-  const noLease = c.recordHeldLease(held, withoutExpiry, ME, NOW)
-  assert.equal(noLease.size, 0)
-  assert.equal(c.shouldAutoClaimNow([withoutExpiry], ME, NOW, { held: noLease, ready: true }), true)
+  const snapshotLeases = c.reconcileHeldLeases(new Map(), [withoutExpiry], ME, NOW)
+  assert.equal(snapshotLeases.size, 0)
+  assert.equal(c.shouldAutoClaimNow([withoutExpiry], ME, NOW, { held: snapshotLeases, ready: true }), true)
 })
 
 test('a stalled stream (task absent or stale) keeps the claim held: no second auto-claim', () => {
@@ -157,11 +157,18 @@ test('reconcileHeldLeases absorbs visible held cards and drops lapsed or rebound
   assert.equal(c.dropHeldLease(held, 'alpha', 'a2').size, 0)
 })
 
-test('the hook records its claim and gates auto-claim on held leases', async () => {
-  const src = await readFile(join(__dirname, 'useClaimCoordinator.ts'), 'utf8')
-  assert.match(src, /heldRef\.current = recordHeldLease\(heldRef\.current, renewed, who/)
-  assert.match(src, /heldRef\.current = recordHeldLease\(heldRef\.current, claimed, who/)
-  assert.match(src, /shouldAutoClaimNow\(tasksRef\.current, who, Date\.now\(\), \{\s*held: heldRef\.current/)
-  assert.match(src, /heartbeatTargets\(known, who/)
-  assert.doesNotMatch(src, /\bshouldAutoClaim\(/, 'the stream-only decision is no longer used by the hook')
+test('successful responses without an expiry use the card, observed, or default lease window', () => {
+  const missingExpiry = claimed({ claim_expires_at: null })
+  const key = c.leaseKey('p', 't1')
+  const initial = c.recordHeldLease(new Map(), missingExpiry, ME, NOW)
+  assert.equal(initial.get(key)?.expiresAtMs, NOW + 600000)
+
+  const renewedAt = NOW + 400000
+  const renewed = c.recordHeldLease(initial, { ...missingExpiry, claim_expires_at: 'invalid' }, ME, renewedAt, 500000)
+  assert.equal(renewed.get(key)?.expiresAtMs, renewedAt + 500000)
+  assert.equal(c.shouldAutoClaimNow([task()], ME, NOW + 650000, { held: renewed, ready: true }), false)
+  assert.deepEqual(c.heartbeatTargets(c.effectiveTasks([task()], renewed), ME, NOW + 700000, { leaseMs: 500000 }), [{ id: 't1', project: 'p' }])
+
+  const custom = c.recordHeldLease(renewed, { ...missingExpiry, claim_lease_ms: 900000 }, ME, renewedAt, 500000)
+  assert.equal(custom.get(key)?.expiresAtMs, renewedAt + 900000)
 })

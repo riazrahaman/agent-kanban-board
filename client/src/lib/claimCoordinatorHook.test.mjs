@@ -43,7 +43,7 @@ await rm(tmpDir, { recursive: true, force: true })
 /** Minimal single-component hook runner. */
 function mount(props) {
   const slots = []
-  const cleanups = []
+  let effects = []
   let i = 0
   globalThis.__hooks = {
     useState(init) {
@@ -57,14 +57,25 @@ function mount(props) {
       if (!(k in slots)) slots[k] = { current: init }
       return slots[k]
     },
-    useEffect(fn) {
+    useEffect(fn, deps) {
       const k = i++
-      if (!(k in slots)) { slots[k] = true; const c = fn(); if (c) cleanups.push(c) }
+      const previous = slots[k]
+      if (previous && deps.every((dep, index) => Object.is(dep, previous.deps[index]))) return
+      effects.push(() => {
+        previous?.cleanup?.()
+        slots[k] = { deps, cleanup: fn() }
+      })
     },
   }
-  const render = (p) => { i = 0; return useClaimCoordinator(p) }
+  const render = (p) => {
+    i = 0
+    effects = []
+    const result = useClaimCoordinator(p)
+    effects.forEach((effect) => effect())
+    return result
+  }
   render(props)
-  return { render, unmount: () => cleanups.forEach((c) => c()) }
+  return { render, unmount: () => slots.forEach((slot) => slot.cleanup?.()) }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -110,7 +121,7 @@ test('streamUp=false pauses auto-claim', async () => {
     nextClaim: async () => claimedTask(`t${(claims += 1)}`),
     heartbeatTask: async (id) => claimedTask(id),
   }
-  const h = mount({ agentId: AGENT, tasks: [], ready: true, intervalMs: 5, ready: true, streamUp: false })
+  const h = mount({ agentId: AGENT, tasks: [], ready: true, intervalMs: 5, streamUp: false })
   await sleep(40)
   h.unmount()
   assert.equal(claims, 0)
@@ -438,4 +449,98 @@ test('opening a connection after a project switch still requires its snapshot', 
   h.render({ ...next, ready: true, streamUp: true })
   await sleep(25)
   assert.deepEqual(projects, ['beta'])
+})
+
+test('a successful claim response without an expiry prevents another claim on stale ticks', async (t) => {
+  let claims = 0
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      return { ...claimedTask('held'), claim_expires_at: null }
+    },
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+
+  await sleep(25)
+  assert.equal(h.render(props).lastClaimedId, 'held')
+  assert.equal(claims, 1)
+})
+
+test('a successful heartbeat without an expiry keeps a lease absent from the snapshot', async (t) => {
+  let claims = 0
+  let beats = 0
+  const holding = {
+    ...claimedTask('held'),
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+  }
+  globalThis.__api = {
+    heartbeatTask: async () => {
+      beats += 1
+      return { ...holding, claim_expires_at: undefined }
+    },
+    nextClaim: async () => { claims += 1; return null },
+  }
+  const props = { agentId: AGENT, tasks: [holding], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  h.render({ ...props, tasks: [] })
+
+  await sleep(25)
+  assert.equal(beats, 1)
+  assert.equal(claims, 0)
+})
+
+test('rebinding while next-claim is in flight discards its result', async (t) => {
+  let resolveClaim
+  globalThis.__api = {
+    nextClaim: () => new Promise((resolve) => { resolveClaim = resolve }),
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true }
+  const h = mount(props)
+  t.after(h.unmount)
+
+  const rebound = { ...props, agentId: 'other-agent', ready: false }
+  h.render(rebound)
+  resolveClaim(claimedTask('old-agent-card'))
+  await sleep(0)
+  assert.equal(h.render(rebound).lastClaimedId, null)
+})
+
+test('rebinding clears the old claim, pause, and observed lease window', async (t) => {
+  const oldCard = claimedTask('old-agent-card')
+  let claims = 0
+  let beats = 0
+  globalThis.__api = {
+    nextClaim: async () => {
+      if (++claims === 1) return oldCard
+      throw Object.assign(new Error('next-claim failed (403)'), { status: 403 })
+    },
+    heartbeatTask: async () => { beats += 1; return oldCard },
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+
+  await sleep(25)
+  const released = { ...oldCard, assigned_agent: null, version: oldCard.version + 1 }
+  const oldProps = { ...props, tasks: [released] }
+  h.render(oldProps)
+  await sleep(25)
+  assert.equal(h.render(oldProps).lastClaimedId, oldCard.id)
+  assert.match(h.render(oldProps).lastError ?? '', /auto-claim paused/i)
+
+  const otherCard = {
+    ...claimedTask('new-agent-card'),
+    assigned_agent: 'other-agent',
+    claim_expires_at: new Date(Date.now() + 30000).toISOString(),
+  }
+  const rebound = { ...props, agentId: 'other-agent', tasks: [otherCard] }
+  h.render(rebound)
+  await sleep(25)
+  assert.equal(h.render(rebound).lastClaimedId, null)
+  assert.equal(h.render(rebound).lastError, null)
+  assert.equal(beats, 0, 'the old agent’s longer TTL cannot make this lease immediately due')
 })

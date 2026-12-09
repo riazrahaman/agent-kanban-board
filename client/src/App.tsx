@@ -46,6 +46,7 @@ import BugReportDialog from './components/BugReportDialog'
 import HeaderHelp from './components/HeaderHelp'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useClaimCoordinator } from './lib/useClaimCoordinator'
+import { hasCurrentBoardSnapshot, type BoardStreamSnapshot } from './lib/boardStream'
 import { useVisitCount } from './lib/useVisitCount'
 import { readStoredToken, writeStoredToken } from './lib/authToken'
 import { boardDetailsLocked, colourRefusedMessage, isDetailsLocked, lockIndicator, openKeyFor, readStoredUnlock, UNRECOGNISED_NOTE, writeStoredUnlock, type DetailStatus, type StoredUnlock } from './lib/detailLock'
@@ -81,7 +82,7 @@ export default function App() {
     const [openTaskId, setOpenTaskId] = useState<string | null>(null)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
-    const [streamSnapshot, setStreamSnapshot] = useState<{ project: string; authEpoch: number } | null>(null)
+    const [streamSnapshot, setStreamSnapshot] = useState<BoardStreamSnapshot | null>(null)
 
      // §2.10: which board is shown, and whether we are on the portfolio view.
     const [project, setProject] = useState<string>(initialProject)
@@ -280,14 +281,13 @@ export default function App() {
     // task stream. Pure decisions live in lib/claimCoordinator.ts.
     // Scoped to the visible board: an agent bound while viewing one project
     // should claim from that project, not from the whole portfolio.
-    const streamUp = streamSnapshot?.project === project && streamSnapshot.authEpoch === authEpoch
     const coordinator = useClaimCoordinator({
       agentId: agentId || null,
       tasks,
-      ready: !loading && !error,
+      ready: !loading,
       authEpoch,
       projects: project ? [project] : undefined,
-      streamUp,
+      streamUp: hasCurrentBoardSnapshot(streamSnapshot, project, authEpoch),
        })
 
     // v2.17.0 (theme-auto): tri-state — 'auto' follows the OS preference and
