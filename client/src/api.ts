@@ -221,11 +221,12 @@ export async function addComment(
 export async function heartbeatTask(
   id: string,
   agentId: string,
-  opts: MutationOptions = {},
+  opts: MutationOptions & { signal?: AbortSignal } = {},
 ): Promise<Task> {
   const project = opts.project
   const res = await fetch(withProject(`${API_BASE}/tasks/${id}/heartbeat`, project), {
     method: 'POST',
+    signal: opts.signal,
     headers: mutationHeaders({ ...opts, agentId }),
     body: JSON.stringify({ agent_id: agentId }),
    })
@@ -234,6 +235,7 @@ export async function heartbeatTask(
     try {
       body = await res.json()
      } catch {
+      opts.signal?.throwIfAborted()
       body = null
      }
      // A lease 409 carries a `reason` so callers can tell "not the holder" from
@@ -252,7 +254,7 @@ export async function heartbeatTask(
  */
 export async function nextClaim(
   agentId: string,
-  opts: { role?: string; project?: string } = {},
+  opts: { role?: string; project?: string; signal?: AbortSignal } = {},
 ): Promise<Task | null> {
   // A7 (v3.12.8): identity travels BOTH ways — `X-Agent-Id` is the header the
   // server trusts for a non-privileged credential, and the body `agent_id` stays
@@ -264,6 +266,7 @@ export async function nextClaim(
   const query = params.toString()
   const res = await fetch(`${API_BASE}/tasks/next-claim${query ? `?${query}` : ''}`, {
     method: 'POST',
+    signal: opts.signal,
     headers: mutationHeaders({ agentId }),
     body: JSON.stringify({ agent_id: agentId, ...(opts.role ? { role: opts.role } : {}) }),
     })
@@ -275,10 +278,11 @@ export async function nextClaim(
     try {
       body = await res.json()
      } catch {
+      opts.signal?.throwIfAborted()
       body = null
      }
      const detail = body ? ` (${body.reason || body.error || res.statusText})` : ` (${res.statusText})`
-    throw new Error(`next-claim failed (${res.status})${detail}`)
+    throw Object.assign(new Error(`next-claim failed (${res.status})${detail}`), { status: res.status })
    }
   return handleResponse<Task>(res)
 }

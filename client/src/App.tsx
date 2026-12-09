@@ -282,7 +282,9 @@ export default function App() {
     const coordinator = useClaimCoordinator({
       agentId: agentId || null,
       tasks,
+      ready: !loading && !error,
       projects: project ? [project] : undefined,
+      authEpoch,
        })
 
     // v2.17.0 (theme-auto): tri-state — 'auto' follows the OS preference and
