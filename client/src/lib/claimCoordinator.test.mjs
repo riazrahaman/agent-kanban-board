@@ -54,10 +54,11 @@ test('isMineHeld is false once the lease has lapsed', () => {
   assert.equal(coord.isMineHeld(task, 'agentA', now + 70000), false)
 })
 
-test('isMineHeld is true when a lease window is absent but the task is assigned', () => {
+test('isMineHeld is false when a lease window is absent even if the task is assigned', () => {
   const now = Date.now()
   const task = heldTask({ claim_expires_at: null })
-  assert.equal(coord.isMineHeld(task, 'agentA', now), true)
+  assert.equal(coord.isMineHeld(task, 'agentA', now), false)
+  assert.equal(coord.shouldAutoClaim([task], 'agentA', now), true)
 })
 
 test('needsHeartbeat only fires in the final fraction of the window', () => {
@@ -137,26 +138,17 @@ test('isLostLeaseError matches the reasons the server actually sends', () => {
   assert.equal(coord.isLostLeaseError('heartbeat failed (500) (Internal Server Error)'), false)
   assert.equal(coord.isLostLeaseError('NetworkError'), false)
 
-  // Verify needsHeartbeat suppresses heartbeats when progress has stalled:
+  // Stall detection lives on the server (KANBAN_PROGRESS_STALL_MS /
+  // KANBAN_STAGE_STALL_MS); needsHeartbeat continues renewing regardless of
+  // last_progress_at and relies on the server `progress_stalled` rejection.
   const now = Date.now()
-  const cfg = { leaseMs: 60000, renewAtFraction: 0.5, progressStallMs: 1800000 }
-  const task = heldTask({
+  const cfg = { leaseMs: 60000, renewAtFraction: 0.5 }
+  const staleProgressTask = heldTask({
+    status: 'IN_REVIEW',
     claim_expires_at: new Date(now + 20000).toISOString(),
-    last_progress_at: new Date(now - 100000).toISOString(),
+    last_progress_at: new Date(now - 2 * 3600 * 1000).toISOString(),
   })
-  assert.equal(coord.needsHeartbeat(task, 'agentA', now, cfg), true)
-  const stalledTask = heldTask({
-    claim_expires_at: new Date(now + 20000).toISOString(),
-    last_progress_at: new Date(now - 1800000).toISOString(),
-  })
-  assert.equal(coord.needsHeartbeat(stalledTask, 'agentA', now, cfg), false)
-  const customStallTask = heldTask({
-    claim_expires_at: new Date(now + 20000).toISOString(),
-    last_progress_at: new Date(now - 60000).toISOString(),
-  })
-  assert.equal(coord.needsHeartbeat(customStallTask, 'agentA', now, { ...cfg, progressStallMs: 50000 }), false)
-  assert.equal(coord.needsHeartbeat(customStallTask, 'agentA', now, { ...cfg, progressStallMs: 70000 }), true)
-  assert.equal(coord.needsHeartbeat(customStallTask, 'agentA', now, { ...cfg, progressStallMs: 0 }), true, '0 disables stall check')
+  assert.equal(coord.needsHeartbeat(staleProgressTask, 'agentA', now, cfg), true)
 })
 
 test('observedLeaseWindowMs calibrates to the real server TTL', () => {

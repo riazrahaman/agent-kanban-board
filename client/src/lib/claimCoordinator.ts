@@ -1,5 +1,7 @@
 import type { Task } from '../types'
 
+const DEFAULT_LEASE_MS = 600000
+
 /**
  * Phase 2.2: client-side claim coordination.
  *
@@ -30,21 +32,16 @@ export type CoordinatorConfig = {
      * total lease window. Default 0.5 (renew at the halfway point).
      */
   renewAtFraction?: number
-     /**
-     * Total lease window requested on every heartbeat / new claim, in ms.
-     * Fallback when a card has no per-task `claim_lease_ms`; should match the
-     * server's `KANBAN_CLAIM_TTL_MS` (default 600000 = 10 min).
-     */
+  /**
+   * Total lease window requested on every heartbeat / new claim, in ms.
+   * Fallback when a card has no per-task `claim_lease_ms`; should match the
+   * server's `KANBAN_CLAIM_TTL_MS` (default 600000 = 10 min).
+   */
   leaseMs?: number
-     /**
-     * Max idle time without card progress before the lease is considered stalled, in ms.
-     * Default 1800000 (30 minutes).
-     */
-  progressStallMs?: number
-     /**
-     * Which projects this agent should participate in. Empty/undefined = all
-     * projects.
-     */
+  /**
+   * Which projects this agent should participate in. Empty/undefined = all
+   * projects.
+   */
   projects?: string[]
 }
 
@@ -68,9 +65,7 @@ export function leaseRemainingMs(task: Task, nowMs: number): number | null {
 export function isMineHeld(task: Task, agentId: string, nowMs: number): boolean {
   if (task.assigned_agent !== agentId) return false
   const remaining = leaseRemainingMs(task, nowMs)
-    // Assigned but no usable lease window yet — treat as held so we don't
-  // hammer auto-claim before the first heartbeat response lands.
-  if (remaining === null) return true
+  if (remaining === null) return false
   return remaining > 0
 }
 
@@ -80,6 +75,10 @@ export function isMineHeld(task: Task, agentId: string, nowMs: number): boolean 
  * `renewAtFraction` of the lease window. Because the server resets the window on
  * every renewal, measuring against a fixed `leaseMs` is correct and
  * self-baselining — no per-task timestamps are required.
+ *
+ * Stall detection lives on the server (KANBAN_PROGRESS_STALL_MS /
+ * KANBAN_STAGE_STALL_MS): the client keeps heartbeating and relies on the
+ * server's `progress_stalled` rejection via `isLostLeaseError`.
  */
 export function needsHeartbeat(
   task: Task,
@@ -89,25 +88,15 @@ export function needsHeartbeat(
 ): boolean {
   if (!isMineHeld(task, agentId, nowMs)) return false
 
-  if (task.last_progress_at) {
-    const lastProgress = Date.parse(task.last_progress_at)
-    if (!Number.isNaN(lastProgress)) {
-      const stallTimeout = config.progressStallMs ?? 1800000
-      if (stallTimeout > 0 && nowMs - lastProgress >= stallTimeout) {
-        return false
-      }
-    }
-  }
-
   const remaining = leaseRemainingMs(task, nowMs)
-    // No usable window → nothing to renew against.
+  // No usable window → nothing to renew against.
   if (remaining === null) return false
 
   const fraction = config.renewAtFraction ?? 0.5
   // v2.12.0: a card may carry its own lease window (`claim_lease_ms`), chosen at
   // claim time; prefer it over the configured global default so a long-window
   // claim is not under-heartbeated.
-  const windowMs = task.claim_lease_ms ?? config.leaseMs ?? 600000
+  const windowMs = task.claim_lease_ms ?? config.leaseMs ?? DEFAULT_LEASE_MS
   return remaining <= fraction * windowMs
 }
 
@@ -207,91 +196,152 @@ export function observedLeaseWindowMs(
   return maxRemaining > 0 ? maxRemaining : previous
 }
 
-/**
- * COR-03: a claim this coordinator made that the live task stream may not show
- * yet. `nextClaim` answers with the claimed task, but the board state the
- * coordinator reads is fed only by the event stream; if the stream is slow,
- * reconnecting or not delivering, the next tick would see "nothing held" and
- * claim yet another card. The pending claim bridges that gap.
- */
-export type PendingClaim = {
+/** A live lease tracked independently of the project-scoped stream snapshot. */
+export type HeldLease = {
   project: string
   id: string
-  /** Lease deadline from the claim (or latest heartbeat) response, epoch ms. */
   expiresAtMs: number
-  /** `version` of the task as returned by the server for this claim. */
   version: number
-  /** The server's copy of the task, used for heartbeats until the stream catches up. */
   task: Task
 }
 
-/** Fallback lease when a claim response carries no usable `claim_expires_at`. */
-const PENDING_FALLBACK_LEASE_MS = 600000
-
-/**
- * Builds a pending claim from a successful `nextClaim` / heartbeat response.
- * Returns null when the response is not a claim held by `agentId`.
- */
-export function pendingClaimFromTask(task: Task | null | undefined, agentId: string, nowMs: number): PendingClaim | null {
-  if (!task || task.assigned_agent !== agentId) return null
-  const parsed = task.claim_expires_at ? Date.parse(task.claim_expires_at) : NaN
-  const expiresAtMs = Number.isNaN(parsed)
-    ? nowMs + (task.claim_lease_ms ?? PENDING_FALLBACK_LEASE_MS)
-    : parsed
+function heldLeaseFromTask(task: Task, agentId: string, nowMs: number, fallbackMs?: number): HeldLease | null {
+  if (task.assigned_agent !== agentId) return null
+  const remaining = leaseRemainingMs(task, nowMs)
+  const hasLiveExpiry = remaining !== null && remaining > 0
+  const duration = hasLiveExpiry ? remaining : fallbackMs
+  if (duration === undefined) return null
+  const expiresAtMs = nowMs + duration
   return {
     project: task.project,
     id: task.id,
     expiresAtMs,
     version: typeof task.version === 'number' ? task.version : 0,
-    task,
+    // Heartbeat scheduling reads the deadline on the task copy too.
+    task: hasLiveExpiry ? task : { ...task, claim_expires_at: new Date(expiresAtMs).toISOString() },
   }
 }
 
+/** Composite key for tracking held leases across project-scoped task lists. */
+export function leaseKey(project: string, id: string): string {
+  return `${project}\0${id}`
+}
+
 /**
- * Re-evaluates a pending claim against the stream's view of the board:
- * - lapsed lease → dropped (the reaper will take it back; claiming again is fine);
- * - the stream shows the task at the claim's version or newer → the stream has
- *   caught up, so its view is authoritative (held by us → the normal held
- *   logic covers it; held by someone else / released → lost) and the pending
- *   entry is dropped either way;
- * - otherwise (absent from the stream, or an older revision) → still pending.
+ * Records or refreshes a held lease from a `nextClaim` or `heartbeatTask`
+ * response. A successful response establishes a lease even if its deadline is
+ * missing. Stream snapshots use their actual deadlines during reconciliation.
  */
-export function reconcilePendingClaim(
-  pending: PendingClaim | null,
-  tasks: Task[],
+export function recordHeldLease(
+  held: ReadonlyMap<string, HeldLease>,
+  task: Task | null | undefined,
+  agentId: string,
   nowMs: number,
-): PendingClaim | null {
-  if (!pending) return null
-  if (nowMs >= pending.expiresAtMs) return null
-  const seen = tasks.find((t) => t.id === pending.id && t.project === pending.project)
-  if (seen && typeof seen.version === 'number' && seen.version >= pending.version) return null
-  return pending
+  observedLeaseMs?: number,
+): Map<string, HeldLease> {
+  const next = new Map(held)
+  if (!task) return next
+  const fallbackMs = task.claim_lease_ms ?? observedLeaseMs ?? DEFAULT_LEASE_MS
+  const entry = heldLeaseFromTask(task, agentId, nowMs, fallbackMs)
+  if (entry) next.set(leaseKey(entry.project, entry.id), entry)
+  return next
+}
+
+/** Drops a held lease by composite `(project, id)` key. */
+export function dropHeldLease(
+  held: ReadonlyMap<string, HeldLease>,
+  project: string,
+  id: string,
+): Map<string, HeldLease> {
+  const next = new Map(held)
+  next.delete(leaseKey(project, id))
+  return next
 }
 
 /**
- * The task list the coordinator should reason about: the stream's tasks, with a
- * still-pending claim's server copy standing in for the (missing or stale)
- * stream copy, so heartbeats keep the lease alive while the stream lags.
+ * Reconciles the coordinator's held leases against the current `tasks` view:
+ * - entries belonging to a different agent or whose lease has lapsed are dropped;
+ * - if `tasks` shows a newer revision (`version > entry.version`), the stream is
+ *   authoritative (updated if still held, dropped if stolen/reclaimed/unheld);
+ * - if `tasks` shows the same revision (renewals do not bump `version` on the
+ *   server), the entry is dropped only if ownership changed, and otherwise keeps
+ *   whichever copy has the later `claim_expires_at`;
+ * - if a card is absent from `tasks` (project switch or stream outage/lag), the
+ *   unexpired entry is KEPT so heartbeats continue and auto-claim stays blocked;
+ * - any actively held task visible in `tasks` is also absorbed so pre-existing
+ *   held cards survive a subsequent project switch before their first heartbeat.
  */
-export function effectiveTasks(tasks: Task[], pending: PendingClaim | null): Task[] {
-  if (!pending) return tasks
-  const rest = tasks.filter((t) => !(t.id === pending.id && t.project === pending.project))
-  return [...rest, pending.task]
+export function reconcileHeldLeases(
+  held: ReadonlyMap<string, HeldLease>,
+  tasks: Task[],
+  agentId: string,
+  nowMs: number,
+): Map<string, HeldLease> {
+  const byKey = new Map<string, Task>()
+  for (const t of tasks) {
+    byKey.set(leaseKey(t.project, t.id), t)
+  }
+
+  const next = new Map<string, HeldLease>()
+  for (const [key, entry] of held) {
+    if (entry.task.assigned_agent !== agentId) continue
+    if (nowMs >= entry.expiresAtMs) continue
+
+    const seen = byKey.get(key)
+    if (!seen) {
+      next.set(key, entry)
+      continue
+    }
+
+    const seenVer = typeof seen.version === 'number' ? seen.version : 0
+    if (seenVer < entry.version) {
+      next.set(key, entry)
+    } else if (seenVer > entry.version) {
+      if (isMineHeld(seen, agentId, nowMs)) {
+        const updated = heldLeaseFromTask(seen, agentId, nowMs)
+        if (updated) next.set(key, updated)
+      }
+    } else if (seen.assigned_agent === agentId) {
+      const seenRemaining = leaseRemainingMs(seen, nowMs)
+      const seenExpiresAtMs = seenRemaining !== null ? nowMs + seenRemaining : NaN
+      if (!Number.isNaN(seenExpiresAtMs) && seenExpiresAtMs > entry.expiresAtMs) {
+        const updated = heldLeaseFromTask(seen, agentId, nowMs)
+        if (updated) next.set(key, updated)
+      } else {
+        next.set(key, entry)
+      }
+    }
+  }
+
+  for (const t of tasks) {
+    const key = leaseKey(t.project, t.id)
+    if (!next.has(key) && isMineHeld(t, agentId, nowMs)) {
+      const entry = heldLeaseFromTask(t, agentId, nowMs)
+      if (entry) next.set(key, entry)
+    }
+  }
+
+  return next
 }
 
 /**
- * Auto-claim decision including the coordinator's own unconfirmed claim.
- * `streamUp === false` (stream known to be down) never claims: without live
- * state the coordinator cannot see what it already holds. `undefined` means the
- * stream state is unknown and does not block.
+ * Use the held copies when the scoped snapshot is missing a card or carries an
+ * older lease deadline.
  */
+export function effectiveTasks(tasks: Task[], held: ReadonlyMap<string, HeldLease>): Task[] {
+  if (held.size === 0) return tasks
+  const rest = tasks.filter((task) => !held.has(leaseKey(task.project, task.id)))
+  return [...rest, ...Array.from(held.values(), (entry) => entry.task)]
+}
+
+/** Auto-claim requires a ready snapshot and an idle agent with a usable stream. */
 export function shouldAutoClaimNow(
   tasks: Task[],
   agentId: string,
   nowMs: number,
-  opts: { pending?: PendingClaim | null; streamUp?: boolean } = {},
+  opts: { held?: ReadonlyMap<string, HeldLease>; streamUp?: boolean; ready?: boolean } = {},
 ): boolean {
-  if (opts.streamUp === false) return false
-  if (reconcilePendingClaim(opts.pending ?? null, tasks, nowMs)) return false
+  if (opts.ready !== true || opts.streamUp === false) return false
+  if (opts.held && reconcileHeldLeases(opts.held, tasks, agentId, nowMs).size > 0) return false
   return shouldAutoClaim(tasks, agentId, nowMs)
 }
