@@ -81,6 +81,7 @@ export default function App() {
     const [openTaskId, setOpenTaskId] = useState<string | null>(null)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
+    const [streamSnapshot, setStreamSnapshot] = useState<{ project: string; authEpoch: number } | null>(null)
 
      // §2.10: which board is shown, and whether we are on the portfolio view.
     const [project, setProject] = useState<string>(initialProject)
@@ -279,12 +280,14 @@ export default function App() {
     // task stream. Pure decisions live in lib/claimCoordinator.ts.
     // Scoped to the visible board: an agent bound while viewing one project
     // should claim from that project, not from the whole portfolio.
+    const streamUp = streamSnapshot?.project === project && streamSnapshot.authEpoch === authEpoch
     const coordinator = useClaimCoordinator({
       agentId: agentId || null,
       tasks,
       ready: !loading && !error,
-      projects: project ? [project] : undefined,
       authEpoch,
+      projects: project ? [project] : undefined,
+      streamUp,
        })
 
     // v2.17.0 (theme-auto): tri-state — 'auto' follows the OS preference and
@@ -340,6 +343,7 @@ export default function App() {
     const scope = project || undefined
     setLoading(true)
     setError(null)
+    setStreamSnapshot(null)
 
     // Apply a single diff event to the local tasks array by upsert.
     // Match on project + id; on removed/archived, drop it.
@@ -372,7 +376,14 @@ export default function App() {
     const unsubscribe = subscribeToBoard(applyDiff, applySettings, {
       project: scope,
       onTasks: (fresh) => {
-        if (!cancelled) { setTasks(fresh); setLoading(false) }
+        if (cancelled) return
+        setTasks(fresh)
+        setLoading(false)
+        setStreamSnapshot({ project, authEpoch })
+      },
+      onConnectionChange: (up) => {
+        // The socket can open before the new subscription has sent its snapshot.
+        if (!cancelled && !up) setStreamSnapshot(null)
       },
     })
 
