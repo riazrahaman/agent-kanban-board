@@ -234,7 +234,9 @@ test('the docked variant sits flush in the header and cannot be widened by its c
   // select is capped and allowed to shrink, so a 70-character agent id in the
   // assignee list cannot add a header row.
   const selects = [...filtersSource.matchAll(/<select\b[\s\S]*?aria-label="([^"]*)"[\s\S]*?className="([^"]*)"/g)]
-  assert.equal(selects.length, 3)
+  // v3.22.0: priority, assignee, harness (only rendered when a card names a
+  // harness) and sort.
+  assert.equal(selects.length, 4)
   for (const [, label, cls] of selects) {
     const classes = cls.split(/\s+/)
     assert.ok(classes.includes('group-data-[docked=true]/filters:min-w-0'), `${label}: must be allowed to shrink when docked`)
@@ -254,7 +256,7 @@ test('one task count: the docked filters render none, the header chip is filter-
   assert.match(filtersSource, /\{filteredCount\} of \{totalCount\} tasks/, 'the inline count stays filter-aware')
   assert.equal((header.match(/tasks\.length\} tasks/g) || []).length, 2, 'the header renders a single chip (both branches of one expression)')
   assert.match(appSource, /const filtersActive = isFilterActive\(\{/)
-  assert.match(filtersSource, /const isFiltered = isFilterActive\(\{ search, priority, assignee, severity \}\)/, 'both counts use the same definition of "filtered"')
+  assert.match(filtersSource, /const isFiltered = isFilterActive\(\{ search, priority, assignee, severity, harness \}\)/, 'both counts use the same definition of "filtered"')
 })
 
 test('Export, Metrics and the read-only chip are commented out, not deleted', () => {

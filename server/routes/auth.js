@@ -531,10 +531,13 @@ router.post('/session', (req, res) => {
   // caller-declared and would reintroduce the spoofing path inside the token.
   const handshakeCredential = resolveCredential(req);
   let boundAgentId = null;
+  let boundHarness = null;
   if (handshakeCredential?.kind === 'session') {
     boundAgentId = handshakeCredential.session.agent_id || null;
+    boundHarness = handshakeCredential.session.harness || null;
   } else if (handshakeCredential?.kind === 'project') {
     boundAgentId = handshakeCredential.credential.agent_id || null;
+    boundHarness = handshakeCredential.credential.harness || null;
   }
   const declaredAgentId = typeof body.agent_id === 'string' ? body.agent_id.trim() : null;
   if (boundAgentId && declaredAgentId && declaredAgentId !== boundAgentId) {
@@ -547,6 +550,9 @@ router.post('/session', (req, res) => {
     role,
     project,
     agentId: boundAgentId,
+    // v3.22.0: a session minted from a harness-bound credential keeps the
+    // binding, exactly like agent_id (never from a caller declaration).
+    harness: boundHarness,
   });
 
   return res.status(200).json({
@@ -556,6 +562,7 @@ router.post('/session', (req, res) => {
     role,
     project,
     ...(boundAgentId ? { agent_id: boundAgentId } : {}),
+    ...(boundHarness ? { harness: boundHarness } : {}),
   });
 });
 

@@ -4,6 +4,7 @@ import StatusBadge from './StatusBadge'
 import SeverityDot from './SeverityDot'
 import { statusStyle } from '../status.js'
 import { formatStageOwners } from '../lib/stageOwners'
+import { harnessChipLabel, harnessChipTitle } from '../lib/harness'
 import { decodeStored } from '../sanitize'
 import { normalizePriority, priorityBadgeClass } from '../priority'
 import { LOCKED_HINT, isDetailsLocked } from '../lib/detailLock'
@@ -41,6 +42,8 @@ function TaskCard({
   const estimate = (task.metadata?.estimate ?? task.metadata?.points ?? task.metadata?.size) as string | number | undefined
   // Master password: a card whose details the server withheld does not open.
   const locked = isDetailsLocked(task)
+  // v3.22.0: "codex · builder" from last_actor; null (no chip) on older cards.
+  const harnessChip = harnessChipLabel(task)
 
   return (
     <div
@@ -137,6 +140,15 @@ function TaskCard({
               title={`Project: ${task.project}`}
             >
               {task.project}
+            </span>
+          )}
+          {harnessChip && (
+            <span
+              data-testid="harness-chip"
+              className="max-w-full min-w-0 truncate border border-line bg-surface px-1 py-0.5 font-mono text-[10px] text-ink"
+              title={harnessChipTitle(task)}
+            >
+              {harnessChip}
             </span>
           )}
           {task.milestone && (

@@ -479,6 +479,9 @@ export function unlockRetryAfterMs(ip, now = Date.now()) {
 /** Card/rail summary fields an anonymous caller may always read. */
 export const SUMMARY_TASK_FIELDS = Object.freeze([
   'id', 'project', 'title', 'status', 'priority', 'assigned_agent', 'stage_owners',
+  // v3.22.0: who/which-harness attribution is the same class of data as
+  // stage_owners/assigned_agent (no prose), so summary readers keep it.
+  'stage_harnesses', 'last_actor',
   'milestone', 'depends_on', 'issues', 'round', 'version',
   'created_at', 'completed_at', 'archived_at', 'deleted_at', 'updated',
   'claim_expires_at', 'claim_lease_ms', 'last_progress_at', 'reclaim_count',
@@ -506,7 +509,12 @@ function summaryActivity(logs) {
   const out = [];
   for (const entry of logs) {
     if (!entry || typeof entry !== 'object') continue;
-    out.push({ timestamp: entry.timestamp ?? null, agent_id: entry.agent_id ?? null });
+    const item = { timestamp: entry.timestamp ?? null, agent_id: entry.agent_id ?? null };
+    // v3.22.0: role + harness are who-level attribution, never log text.
+    // Only present when the entry carries them (pre-3.22.0 entries do not).
+    if (entry.role !== undefined) item.role = entry.role ?? null;
+    if (entry.harness !== undefined) item.harness = entry.harness ?? null;
+    out.push(item);
   }
   // Keep the newest entries whichever order the log is stored in.
   out.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));

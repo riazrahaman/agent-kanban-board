@@ -31,6 +31,16 @@ export type AgentLog = {
   timestamp: string
   message: string
   agent_id: string
+  /** v3.22.0: the writer's role and validated harness (absent on older entries). */
+  role?: string | null
+  harness?: string | null
+}
+
+/** v3.22.0: the most recent caller-attributed write on a card. */
+export type LastActor = {
+  agent_id: string | null
+  role: string | null
+  harness: string | null
 }
 
 /** v2.5.0 — a human/agent comment on a card's discussion thread. */
@@ -50,6 +60,10 @@ export type Task = {
   priority: TaskPriority
   assigned_agent: string | null
   stage_owners?: Record<string, string>
+  /** v3.22.0: harness that entered each stage (absent on cards older than 3.22.0). */
+  stage_harnesses?: Record<string, string>
+  /** v3.22.0: who/which role/which harness last acted on the card. */
+  last_actor?: LastActor | null
   agent_logs: AgentLog[]
   comments?: Comment[]         // v2.5.0: discussion thread (separate from agent_logs)
   branch?: string
@@ -74,7 +88,7 @@ export type Task = {
    * then carries the who/when of the latest log entries, without their text.
    */
   details_locked?: boolean
-  activity?: Array<{ timestamp: string | null; agent_id: string | null }>
+  activity?: Array<{ timestamp: string | null; agent_id: string | null; role?: string | null; harness?: string | null }>
 }
 
 export type ProjectSummary = {

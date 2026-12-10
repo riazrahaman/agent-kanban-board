@@ -28,6 +28,7 @@ import { GitYamlStorage } from '../storage.js';
 import { STATUSES } from '../state-machine.js';
 import { defaultProjectName, isValidProjectId } from '../task-identity.js';
 import { escapeHtml } from '../utils/sanitize.js';
+import { logAttribution, setLastActor } from './attribution.js';
 import { adminCredentialPrivilege, destructiveForbidden } from '../task-fields.js';
 
 // ---------------------------------------------------------------------------
@@ -155,6 +156,10 @@ export async function restoreFromTrash(id, { caller = {}, project, expected_vers
     restored.claim_expires_at = null;
     restored.claim_lease_ms = null;
     restored.stage_owners = {};
+    // v3.22.0: the harness map is reset with its owner map, and the
+    // restoring admin becomes the last actor.
+    restored.stage_harnesses = {};
+    setLastActor(restored, caller, caller.agent_id || 'admin');
     restored.deleted_at = undefined;
     restored.deleted_by = undefined;
     restored.restored_at = new Date().toISOString();
@@ -166,6 +171,7 @@ export async function restoreFromTrash(id, { caller = {}, project, expected_vers
         timestamp: restored.restored_at,
         message: escapeHtml('Task restored from trash by board admin.'),
         agent_id: escapeHtml(caller.agent_id || 'admin'),
+        ...logAttribution(caller),
       },
     ];
 

@@ -916,6 +916,19 @@ export class GitYamlStorage {
       last_progress_at: task.last_progress_at ?? null,
       reclaim_count: task.reclaim_count ?? 0,
     };
+    // v3.22.0: harness attribution. Written only when the card carries it, so
+    // a card that predates 3.22.0 round-trips byte-for-byte unchanged (and a
+    // heartbeat on it stays a lease-only, uncommitted write).
+    if (task.stage_harnesses && typeof task.stage_harnesses === 'object') {
+      cardData.stage_harnesses = task.stage_harnesses;
+    }
+    if (task.last_actor && typeof task.last_actor === 'object') {
+      cardData.last_actor = {
+        agent_id: task.last_actor.agent_id ?? null,
+        role: task.last_actor.role ?? null,
+        harness: task.last_actor.harness ?? null,
+      };
+    }
     if (task.archived_at) cardData.archived_at = task.archived_at;
     // Deep-review: keep soft-delete/restore provenance (was silently dropped,
     // which made git trash retention anchor on `updated` instead of

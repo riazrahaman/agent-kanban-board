@@ -50,7 +50,7 @@ import { hasCurrentBoardSnapshot, type BoardStreamSnapshot } from './lib/boardSt
 import { useVisitCount } from './lib/useVisitCount'
 import { readStoredToken, writeStoredToken } from './lib/authToken'
 import { boardDetailsLocked, colourRefusedMessage, isDetailsLocked, lockIndicator, openKeyFor, readStoredUnlock, UNRECOGNISED_NOTE, writeStoredUnlock, type DetailStatus, type StoredUnlock } from './lib/detailLock'
-import { filterTasks, isFilterActive } from './lib/filterTasks'
+import { filterTasks, isFilterActive, collectHarnesses } from './lib/filterTasks'
 import type { SeverityFilter } from './lib/ownership'
 import { useDocumentScrollLock } from './lib/scrollLock'
 import { useMediaQuery } from './lib/useMediaQuery'
@@ -493,6 +493,14 @@ export default function App() {
   // snapshots and reloads, because it re-applies on every new tasks array.
   const [boardSort, setBoardSort] = useState<BoardSort>(readStoredSort)
 
+  // v3.22.0: harness filter. Session-only (not persisted), and it only applies
+  // while the board actually names that harness: switching to a project with
+  // no such cards hides the select, and a filter the user can no longer see
+  // must not silently empty the board.
+  const [harnessFilterRaw, setHarnessFilter] = useState('all')
+  const harnesses = useMemo(() => collectHarnesses(tasks), [tasks])
+  const harnessFilter = harnesses.includes(harnessFilterRaw) ? harnessFilterRaw : 'all'
+
   const assignees = useMemo(() => {
     const set = new Set<string>()
     for (const t of tasks) {
@@ -507,9 +515,10 @@ export default function App() {
       priority: priorityFilter,
       assignee: assigneeFilter,
       severity: severityFilter,
+      harness: harnessFilter,
     })
     return sortTasks(list, boardSort)
-  }, [tasks, searchQuery, priorityFilter, assigneeFilter, severityFilter, boardSort])
+  }, [tasks, searchQuery, priorityFilter, assigneeFilter, severityFilter, harnessFilter, boardSort])
 
   const handleSearchChange = useCallback((next: string) => {
     setSearchQuery(next)
@@ -541,6 +550,7 @@ export default function App() {
     setPriorityFilter('all')
     setAssigneeFilter('all')
     setSeverityFilter([])
+    setHarnessFilter('all')
     resetStoredFilters()
   }, [])
 
@@ -768,6 +778,7 @@ export default function App() {
     priority: priorityFilter,
     assignee: assigneeFilter,
     severity: severityFilter,
+    harness: harnessFilter,
   })
 
   // ONE BoardFilters instance, rendered either inline in the board pane (off
@@ -797,6 +808,9 @@ export default function App() {
       columnColorsSaveError={columnColorsSaveError}
       severity={severityFilter}
       onSeverityChange={handleSeverityChange}
+      harness={harnessFilter}
+      onHarnessChange={setHarnessFilter}
+      harnesses={harnesses}
     />
   )
 
