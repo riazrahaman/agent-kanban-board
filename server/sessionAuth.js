@@ -59,7 +59,7 @@ function b64urlDecode(input) {
  * `server_nonce` are non-secret strings that only need to be unique enough to
  * make the MAC inputs collision-resistant; the MAC is what carries integrity.
  */
-export function createSessionToken({ clientNonce, serverNonce, role, project, agentId = null }) {
+export function createSessionToken({ clientNonce, serverNonce, role, project, agentId = null, harness = null }) {
   const secret = authSecret();
   if (!secret) return null;
   const exp = Date.now() + SESSION_EXPIRY_MS;
@@ -69,6 +69,8 @@ export function createSessionToken({ clientNonce, serverNonce, role, project, ag
   // minted before this release still verifies byte-for-byte the same way.
   const claims = { typ: 'session', cn: clientNonce, sn: serverNonce, jti, exp, role, project };
   if (typeof agentId === 'string' && agentId !== '') claims.agent_id = agentId;
+  // v3.22.0: likewise the credential-bound harness (absent when unbound).
+  if (typeof harness === 'string' && harness !== '') claims.harness = harness;
   const payload = b64url(JSON.stringify(claims));
   const mac = macHex(secret, payload);
   return { token: `${payload}.${mac}`, expiresAt: exp, jti };
@@ -99,7 +101,7 @@ export function verifySessionToken(token) {
   }
   if (!parsed || typeof parsed !== 'object') return null;
 
-  const { typ, jti, exp, role, project, agent_id: agentId } = parsed;
+  const { typ, jti, exp, role, project, agent_id: agentId, harness } = parsed;
   // Stream tickets share the key and format. Accept only an explicitly typed
   // session, or an untyped legacy session (those always carry a client nonce).
   const isSession =
@@ -121,6 +123,7 @@ export function verifySessionToken(token) {
     project,
     jti: typeof jti === 'string' ? jti : null,
     agent_id: typeof agentId === 'string' && agentId !== '' ? agentId : null,
+    harness: typeof harness === 'string' && harness !== '' ? harness : null,
   };
 }
 

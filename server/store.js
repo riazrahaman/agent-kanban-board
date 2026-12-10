@@ -65,6 +65,14 @@ export {
 
 // ENH-11 (v2.10.0): the pluggable storage backends live in ./storage.js.
 export { JsonStorage, GitYamlStorage };
+import {
+  recordStageActor,
+  setLastActor,
+  logAttribution,
+  migrateStageHarnessKeys,
+  taskMatchesHarness,
+} from './store/attribution.js';
+export { taskMatchesHarness };
 
 
 // ---------------------------------------------------------------------------
@@ -315,6 +323,8 @@ export async function loadStore() {
       }
       t.stage_owners = migratedOwners;
     }
+    // v3.22.0: stage_harnesses is keyed the same way; migrate it in step.
+    migrateStageHarnessKeys(t, normalizeStatus);
     if (t.status === STATUSES.DONE && !t.completed_at) {
       t.completed_at = t.updated || t.created_at || nowIso;
     }
@@ -656,6 +666,8 @@ export async function createTask(data = {}, projectArg, { caller = {} } = {}) {
       // review history for work nobody did. Start them empty; real transitions
       // and real endpoints are the only writers.
       stage_owners: {},
+      // v3.22.0: harness attribution is server-owned provenance too.
+      stage_harnesses: {},
       agent_logs: [],
       comments: [],
       metadata: data.metadata || {},
@@ -665,6 +677,8 @@ export async function createTask(data = {}, projectArg, { caller = {} } = {}) {
       // §2.6: every task starts at version 1; committed mutations bump it.
       version: 1,
      };
+    // v3.22.0: the creator is the card's first actor (never a body value).
+    setLastActor(newTask, caller);
     // workspace_id is an input alias only and must never be persisted.
     delete newTask.workspace_id;
      // Omit undefined fields from the persisted/returned record.
@@ -794,10 +808,8 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
         (ACTIVE_STATUS_SET.has(nextStatus) ||
           nextStatus === STATUSES.DONE)
       ) {
-        const owners = candidate.stage_owners && typeof candidate.stage_owners === 'object'
-          ? candidate.stage_owners
-          : {};
-        candidate.stage_owners = { ...owners, [nextStatus]: actor };
+        // v3.22.0: owner and harness are written as a pair.
+        recordStageActor(candidate, nextStatus, actor, caller?.harness || null);
       }
 
       // v3.21.0 (issue #131): lease custody follows the stage on a real
@@ -924,6 +936,8 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
     }
 
     candidate.updated = new Date().toISOString();
+    // v3.22.0: a committed PATCH is a caller-attributed write.
+    setLastActor(candidate, caller);
       // §2.6: a committed patch advances version by exactly one.
     candidate.version = nextVersionFor(task);
       // expected_version is a request-time guard only; never persist it.
@@ -1272,11 +1286,8 @@ async function applyClaim(task, agentId, caller, nowMs, { renew = false, leaseMs
   if (!renew && candidate.status === STATUSES.READY) {
     const targetStatus = role === 'planner' ? STATUSES.PLANNING : STATUSES.IN_PROGRESS;
     candidate.status = targetStatus;
-    // Record stage owner for the target status
-    const owners = candidate.stage_owners && typeof candidate.stage_owners === 'object'
-      ? candidate.stage_owners
-      : {};
-    candidate.stage_owners = { ...owners, [targetStatus]: agentId };
+    // Record stage owner (and, v3.22.0, harness) for the target status
+    recordStageActor(candidate, targetStatus, agentId, caller?.harness || null);
   }
   candidate.updated = isoFromMs(nowMs);
   if (!renew) {
@@ -1296,7 +1307,11 @@ async function applyClaim(task, agentId, caller, nowMs, { renew = false, leaseMs
       timestamp: candidate.updated,
       message: `${escapeHtml(agentId)} claimed this task.`,
       agent_id: agentId,
+      ...logAttribution(caller),
     });
+    // v3.22.0: last_actor moves on a claim only — never on a lease-only
+    // renewal (that would also defeat GitYaml's lease-only commit skip).
+    setLastActor(candidate, caller, agentId);
   }
 
   // KB-05: persist first, then mutate memory, then notify.
@@ -1744,10 +1759,9 @@ export async function assignTask(id, agentId, { caller = {}, project: projectArg
       if (!Number.isInteger(candidate.reclaim_count)) candidate.reclaim_count = 0;
       if (candidate.status === STATUSES.BACKLOG || candidate.status === STATUSES.READY) {
         candidate.status = STATUSES.IN_PROGRESS;
-        const owners = candidate.stage_owners && typeof candidate.stage_owners === 'object'
-          ? candidate.stage_owners
-          : {};
-        candidate.stage_owners = { ...owners, [STATUSES.IN_PROGRESS]: agentId };
+        // v3.22.0: the ASSIGNEE owns the stage, but the operator's harness is
+        // not the assignee's — record no harness for it rather than a wrong one.
+        recordStageActor(candidate, STATUSES.IN_PROGRESS, agentId, null);
       }
     }
     candidate.updated = isoFromMs(nowMs);
@@ -1766,7 +1780,9 @@ export async function assignTask(id, agentId, { caller = {}, project: projectArg
         ? `Assignment cleared by ${actor} (released to READY).`
         : `${agentId} was assigned this task by ${actor}.`,
       agent_id: escapeHtml(actor),
+      ...logAttribution(caller),
     });
+    setLastActor(candidate, caller, actor);
 
     await persistApplied(getStorage(candidate.project).saveTask(candidate, projectBucket(candidate.project, candidate)), candidate,
       { kind: release ? 'updated' : 'claimed', actor, reason: release ? 'unassigned' : 'assigned', prevTask: task });
@@ -1879,6 +1895,10 @@ export function getMilestones(project) {
        const claimCaller = role ? { role } : {};
        if (caller && typeof caller === 'object' && 'privileged' in caller) {
          claimCaller.privileged = caller.privileged;
+       }
+       // v3.22.0: carry the validated harness so the claim records it.
+       if (caller && typeof caller === 'object' && typeof caller.harness === 'string') {
+         claimCaller.harness = caller.harness;
        }
        const r = await applyClaim(winner, agentId, claimCaller, nowMs, { leaseMs: lease.ms, leaseExplicit: lease.explicit });
         if (r.error) return r;
@@ -2068,7 +2088,7 @@ export async function getTaskLogs(id, project, { offset = 0, limit = 50, include
  * Appends log to task. `options.expected_version` (or the `If-Match` header
  * the route injects) adds a §2.6 CAS guard and bumps version on the write.
  */
-export async function appendLog(id, agentId, message, project, { expected_version: expectedVersion } = {}) {
+export async function appendLog(id, agentId, message, project, { expected_version: expectedVersion, caller = null } = {}) {
   return withMutationLock(async () => {
     const task = getTask(id, project);
     if (!task) return { error: 'Task not found', status: 404 };
@@ -2116,7 +2136,10 @@ export async function appendLog(id, agentId, message, project, { expected_versio
       timestamp: candidate.updated,
       message: escapeHtml(message),
       agent_id: escapeHtml(agentId),
+      // v3.22.0: role + harness of the caller (null for a direct store call).
+      ...logAttribution(caller),
     });
+    setLastActor(candidate, caller, agentId);
 
     // ENH-08: spill the oldest overflow log entries to the sidecar JSONL file
     // BEFORE persisting, so the inline array stays bounded at the cap.

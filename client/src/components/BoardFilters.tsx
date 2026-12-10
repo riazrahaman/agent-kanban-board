@@ -45,6 +45,14 @@ type Props = {
   severity: SeverityFilter[]
   onSeverityChange: (severity: SeverityFilter[]) => void
   /**
+   * v3.22.0: harness filter. The select renders only when some card on the
+   * board carries harness attribution (`harnesses` non-empty), so a board of
+   * pre-3.22.0 cards keeps exactly the old header.
+   */
+  harness?: string
+  onHarnessChange?: (harness: string) => void
+  harnesses?: string[]
+  /**
    * Desktop presentation: the row is portalled into the app header (App.tsx)
    * instead of sitting on top of the board. It drops its own strip (bottom
    * border, background, padding) and its task count (the header shows the one
@@ -135,9 +143,12 @@ export default function BoardFilters({
   columnColorsSaveError,
   severity,
   onSeverityChange,
+  harness = 'all',
+  onHarnessChange,
+  harnesses = [],
   docked = false,
 }: Props) {
-  const isFiltered = isFilterActive({ search, priority, assignee, severity })
+  const isFiltered = isFilterActive({ search, priority, assignee, severity, harness })
   // Export and Metrics are hidden at the owner's request: their buttons are
   // commented out below, not deleted. The props stay part of the contract (App
   // still passes the handlers) so restoring a button is only an un-comment.
@@ -238,6 +249,27 @@ export default function BoardFilters({
             </option>
           ))}
         </select>
+
+        {/* Docked below 56.25rem (900px) the header has no room for a fourth
+            select: measured with scripts/check-header-layout.mjs it added a
+            whole header row at 768-824px. It is hidden there (Reset still
+            clears an active harness filter); undocked layouts always show it. */}
+        {harnesses.length > 0 && onHarnessChange && (
+          <select
+            value={harness}
+            onChange={(e) => onHarnessChange(e.target.value)}
+            aria-label="Filter tasks by harness"
+            title="Filter by agent harness (any stage or the last actor)"
+            className="max-w-full border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-ink focus:outline-none sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[10rem] max-[56.25rem]:group-data-[docked=true]/filters:hidden"
+          >
+            <option value="all">All Harnesses</option>
+            {harnesses.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        )}
 
         <select
           value={sort}
