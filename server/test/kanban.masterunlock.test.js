@@ -460,7 +460,9 @@ describe('master password: every read surface', () => {
     assert.deepEqual(a1.metadata, { estimate: 3 });
     assert.equal(a1.activity.length, 1);
     assert.equal(a1.activity[0].agent_id, 'builder-a');
-    assert.deepEqual(Object.keys(a1.activity[0]).sort(), ['agent_id', 'timestamp']);
+    // v3.22.0: role + harness are who-level attribution (no log text).
+    assert.deepEqual(Object.keys(a1.activity[0]).sort(), ['agent_id', 'harness', 'role', 'timestamp']);
+    assert.equal(a1.activity[0].message, undefined);
     const trash = (await req(baseUrl, '/api/tasks/trash')).body;
     assert.equal(trash.length, 1);
     assert.equal(trash[0].details_locked, true);

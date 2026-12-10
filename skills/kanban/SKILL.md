@@ -1,7 +1,7 @@
 ---
 name: kanban
 description: "Strict Kanban-first orchestrator for delegated builds, tasks, and feature workflows using agent-kanban-board. Use when managing tasks on a kanban board, orchestrating builder, reviewer, and tester agent workflows, or deploying the local agent-kanban-board server."
-version: 3.21.1
+version: 3.22.0
 ---
 
 # Kanban Orchestrator Protocol
@@ -25,6 +25,28 @@ Check for these fields in the following order:
 
 > v3.12.8 (A7) closes the **identity** half of the same gap v3.8.0 closed for roles. A credential may bind `agent_id`; the server then derives the acting agent from the credential, and a conflicting `X-Agent-Id` header (or body `agent_id`) is ignored and audited (`identity_binding_mismatch`). On an unbound credential the header remains the identity source, but a **body `agent_id` alone is no longer identity for a non-privileged caller** — send `X-Agent-Id`. The admin token and an UNBOUND privileged session may still assert via header or body (`agentSource: admin_token | session`); a session minted from an identity-bound credential keeps it, even when privileged. `agent_id` must be 1-64 chars from `[A-Za-z0-9._@:/-]`; one token bound to different agent ids across projects is rejected, because identity must not change with scope. Sessions minted from a bound credential carry the bound identity too.
 
+### Harness Attribution (send on EVERY request, skill v3.22.0+)
+
+> Every request to the board MUST carry `X-Agent-Harness: <name>`, naming the harness the agent runs in. Use exactly one of these lowercase strings:
+>
+> | Harness | Send |
+> |---|---|
+> | Claude Code | `claude` |
+> | Codex CLI | `codex` |
+> | Antigravity | `agy` (not `antigravity`) |
+> | Hermes | `hermes` |
+> | Devin | `devin` |
+> | Pi | `pi` |
+> | opencode | `opencode` |
+>
+> The server lowercases and trims the value and checks it against that allowlist (an operator may replace the list with `KANBAN_AGENT_HARNESSES`). On a **mutation**, a value outside the list is a plain `400` whose error names the allowed values (body field `allowed_harnesses`), and **nothing is written**. It is not an auth failure, so it never counts toward the failed-auth `429`. Fix the header and retry. On a **read** the header is ignored. Omitting it records `null` (allowed, but do not omit it).
+>
+> What the board records (server-owned; a create or PATCH body cannot set them): `stage_harnesses` (the harness that entered each stage, next to `stage_owners`), `last_actor: {agent_id, role, harness}`, and `role` + `harness` on every `agent_logs` entry you write. `GET /tasks?project=X&harness=codex` lists the cards that involve a harness (any stage or the last actor). The board shows a `codex · builder` chip for the last actor.
+>
+> Optional binding: a `KANBAN_PROJECT_TOKENS` credential may carry `"harness": "codex"`. The bound value then wins over the header, and a conflicting header is audited as `harness_binding_mismatch`. Sessions minted from that credential keep the binding. One token cannot be bound to different harnesses across projects. A bound harness must also be on the board's allowlist, or that credential's writes get the same `400`.
+>
+> Boards older than 3.22.0 ignore the header, so send it unconditionally; no version check is needed.
+
 ### Credential-Bound Roles (MANDATORY as of skill v3.8.0)
 
 > Every agent role (planner, builder, reviewer, tester/validator, releaser) requires its own token bound to that role in `KANBAN_PROJECT_TOKENS`. Roles are forced by the credential; a self-declared `X-Agent-Role` header that conflicts with the credential's bound role is ignored — the request is served with the credential's role — and the mismatch is audited (`role_binding_mismatch`). Orchestrators use an explicit `admin` (or `runner`) credential.
@@ -36,7 +58,7 @@ Role- and identity-keyed `KANBAN_PROJECT_TOKENS` schema (the legacy plain-string
   "<project_name>": {
     "credentials": [
       { "token": "tok-planner", "role": "planner" },
-      { "token": "tok-build",   "role": "builder", "agent_id": "agent-7" },
+      { "token": "tok-build",   "role": "builder", "agent_id": "agent-7", "harness": "codex" },
       { "token": "tok-review",  "role": "reviewer" },
       { "token": "tok-test",    "role": "tester" },
       { "token": "tok-release", "role": "releaser" }
@@ -202,7 +224,7 @@ Validated by a `test_pass` signal and promoted to `READY_TO_SHIP`:
 - **One agent per role (MANDATORY, v3.9.0+):** dispatch each stage to a distinct `x-agent-id` **and** its own role-bound credential — never swap one agent's credential across stages to cover a card yourself. The board's opt-in `role_crossing` audit signal (`KANBAN_ROLE_CROSSING_AUDIT`, off by default) reports one agent id presenting several bound roles; it never rejects, but the correct posture is to never trigger it.
 - **Never walk a card with the admin token (MANDATORY).** The orchestrator's `admin`/`runner` credential is for lifecycle repair only: resetting a reaped card, unblocking, correcting a bad status. Claiming or PATCHing the normal stage transitions as `admin`, or with one agent id across stages, stamps a single `stage_owners` entry — the card then renders a **RED** severity dot ("self-approval"), even when the work was genuinely reviewed and tested. `stage_owners` is the board's evidence of separation of duties; keep it truthful rather than convenient.
 - **Severity dot** (`client/src/lib/ownership.ts`): GREEN = two or more distinct agents covered the active stages; AMBER = one agent held 2-3 stages; RED = one agent held 4 or more; hollow = filed straight to `DONE` or only one stage witnessed, so separation cannot be evaluated. A freshly finished card that is RED means the protocol above was not followed. Never rewrite `stage_owners` after the fact to turn a dot green.
-- **Headers**: All requests must include `x-agent-id`, `x-agent-role`, and `x-api-token`. Header `x-agent-role` alone no longer grants a role on a role-bound credential (v3.8.0+) — the role comes from the credential; the header remains the role source only for legacy unbound tokens.
+- **Headers**: All requests must include `x-agent-id`, `x-agent-role`, `x-agent-harness` (v3.22.0+: `claude`, `codex`, `agy`, `hermes`, `devin`, `pi` or `opencode`) and `x-api-token`. Header `x-agent-role` alone no longer grants a role on a role-bound credential (v3.8.0+) — the role comes from the credential; the header remains the role source only for legacy unbound tokens.
 - **Project Scoping**: Always append `?project=<name>` on task-specific endpoints.
 - **Optimistic Locking**: Every `PATCH` requires the card's CURRENT `version` as `expected_version`. Operations like `POST /claim`, `POST /logs`, and `POST /heartbeat` each increment the card's version on the server, so a version read earlier in the cycle is stale. Always fetch the fresh version before issuing a `PATCH`:
   ```bash

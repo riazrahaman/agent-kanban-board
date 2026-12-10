@@ -95,7 +95,7 @@ test('every toolbar input/select/button keeps a phone-sized tap target', () => {
 
 test('selects are clamped so they cannot exceed the row width', () => {
   const selects = filtersSource.match(/<select\b[\s\S]*?className="([^"]*)"/g) || []
-  assert.equal(selects.length, 3, 'BoardFilters renders priority, assignee and sort selects')
+  assert.equal(selects.length, 4, 'BoardFilters renders priority, assignee, harness (v3.22.0, conditional) and sort selects')
   for (const sel of selects) {
     assert.match(sel, /max-w-full/, 'each toolbar select must clamp to `max-w-full`')
   }

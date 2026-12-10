@@ -109,6 +109,8 @@ Three fields are mandatory: `kanban_url`, `kanban_token`, `project_name`. The sk
 }
 ```
 
+**Harness header (skill v3.22.0+):** every request carries `X-Agent-Harness` with one of these exact lowercase strings: `claude` (Claude Code), `codex` (Codex CLI), `agy` (Antigravity), `hermes`, `devin`, `pi`, `opencode`. On a write, any other value is a plain `400` listing the allowed values (`allowed_harnesses`) and nothing is written; it is not an auth failure. Reads ignore the header. The board records `stage_harnesses` (beside `stage_owners`), `last_actor: {agent_id, role, harness}`, and the role and harness on each log entry; `GET /tasks?project=X&harness=codex` filters by harness. A credential may bind `"harness": "codex"`, which then wins over the header (a conflict is audited as `harness_binding_mismatch`). Operators can replace the allowlist with `KANBAN_AGENT_HARNESSES`. Boards older than 3.22.0 ignore the header, so it is safe to send everywhere.
+
 On start, the orchestrator calls `GET /projects` with authentication headers (`x-api-token: <kanban_token>`) to verify connectivity and that the project exists, and `GET /api/health` to confirm the board is `v3.0.0` or later and inspects `credential_map` (v3.1.0+; project names withheld from unauthenticated probes in v3.2.0+, scoped to authorized projects in v3.3.0+) to verify project token coverage. In `v3.3.0+`, unauthenticated `GET /projects` returns an empty array `[]` (or `401` when read-auth is active), and project-scoped tokens discover only their authorized projects. If `project_name` or `kanban_token` can't be determined, it halts and asks you instead of guessing.
 
 **No board yet?** If `kanban_url` is missing, the skill deploys one locally:
@@ -172,6 +174,7 @@ Without `?project=`, task calls silently resolve against the `default` project.
 - **`403 ... not authorized for project 'default'`** → missing `?project=` on a task path.
 - **`404` on `GET /tasks/:id`** → same cause, missing `?project=`.
 - **`GET /projects` returns `[]` or `401`** → missing or unauthorized `x-api-token` on v3.3.0+ boards. Provide the configured project token in `x-api-token` or `Authorization: Bearer`.
+- **`400 Invalid X-Agent-Harness header`** → the harness name is not on the board's allowlist. Use one of the values in the error (`claude`, `codex`, `agy`, `hermes`, `devin`, `pi`, `opencode` by default; Antigravity is `agy`). Nothing was written; retry with a valid value.
 - **`409 Invalid state transition from READY to <X>`** → the lease expired (or progress stalled) and the reaper reset the card to `READY`. Re-claim it from `READY` and re-walk the stages. Check `git status` / `git log` on the task branch first: uncommitted work may still be on disk, but it was never committed.
 - **`409` on PATCH with a version mismatch** → someone else wrote first. Re-read the card and retry with the current `version`.
 - **`415 Unsupported Media Type` (`unsupported_encoding`)** → request used an unrecognized `Content-Encoding` header. Send uncompressed UTF-8 JSON.

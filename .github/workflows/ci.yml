@@ -137,13 +137,16 @@ jobs:
           # the card guard (footer row) and the header guard, which checks
           # that the docked assignee <select> does not grow with its longest
           # option (a 70-character agent id once added a header row at every
-          # desktop width). Only a READY card can be claimed, and the claim
+          # desktop width). v3.22.0: the claim also declares a harness, so the
+          # docked harness <select> (rendered only when a card names one) is
+          # measured too. Only a READY card can be claimed, and the claim
           # used to target a BACKLOG card on :4000 only and swallow its 409
           # with `|| true` — so the fixture silently had no assignee at all.
           LONG_AGENT='agent-with-a-very-long-identifier-that-used-to-widen-the-assignee-select'
           for SEED_PORT in 4000 4001; do
             curl -sf -X POST "http://127.0.0.1:$SEED_PORT/api/tasks/layout-long-agent/claim?project=layoutfixture" \
               -H "x-api-token: $KANBAN_AUTH_TOKEN" -H "x-agent-id: $LONG_AGENT" -H 'x-agent-role: builder' \
+              -H 'x-agent-harness: opencode' \
               -H 'Content-Type: application/json' -d "{\"agent_id\":\"$LONG_AGENT\"}" >/dev/null
             if ! curl -sf "http://127.0.0.1:$SEED_PORT/api/tasks?project=layoutfixture" \
               -H "x-api-token: $KANBAN_AUTH_TOKEN" | grep -q "\"assigned_agent\":\"$LONG_AGENT\""; then

@@ -68,6 +68,11 @@ export const VALID_ROLES = new Set([
  * bound in one project and unbound in another is fine and resolves by first
  * referenced project.
  *
+ * v3.22.0: a credential may also bind `"harness":"codex"`. The parser checks
+ * only its FORMAT (lowercase `[a-z0-9._-]`, at most 32 chars) — allowlist
+ * membership is a per-request check — and one token bound to different
+ * harnesses across projects is rejected exactly like `agent_id`.
+ *
  * Malformed JSON (or any invalid entry — empty token, unknown role, privileged
  * role, invalid agent_id, empty credentials array, a value carrying both
  * `token` and `credentials`, or one token bound to conflicting roles/agent ids
@@ -94,6 +99,117 @@ export function normalizeAgentId(value) {
   return trimmed;
 }
 
+/**
+ * v3.22.0 — declared and validated harness attribution.
+ *
+ * Which agent harness (Claude Code, Codex CLI, Antigravity, ...) performed a
+ * write is recorded separately from the role. A caller declares it in
+ * `X-Agent-Harness`; the value is lowercased, trimmed and checked against an
+ * allowlist. The default list can be replaced with `KANBAN_AGENT_HARNESSES`
+ * (comma-separated). A credential in KANBAN_PROJECT_TOKENS may bind one
+ * (`"harness":"codex"`), and the bound value then wins over the header.
+ */
+export const DEFAULT_AGENT_HARNESSES = Object.freeze([
+  'claude', 'codex', 'agy', 'hermes', 'devin', 'pi', 'opencode',
+]);
+/** Format every harness name must have (allowlist entries and bindings alike). */
+export const HARNESS_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+/**
+ * The allowed harness names. Read per call (never cached at module load) so a
+ * changed env applies without a restart in tests; a blank or entirely invalid
+ * value falls back to the default list rather than locking every writer out.
+ */
+export function allowedHarnesses(raw = process.env.KANBAN_AGENT_HARNESSES) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return [...DEFAULT_AGENT_HARNESSES];
+  const list = [];
+  for (const part of String(raw).split(',')) {
+    const name = part.trim().toLowerCase();
+    if (name !== '' && HARNESS_PATTERN.test(name) && !list.includes(name)) list.push(name);
+  }
+  return list.length > 0 ? list : [...DEFAULT_AGENT_HARNESSES];
+}
+
+/** Lowercases + trims a harness name and checks its FORMAT only. */
+export function normalizeHarnessFormat(value) {
+  if (typeof value !== 'string') return null;
+  const name = value.trim().toLowerCase();
+  return HARNESS_PATTERN.test(name) ? name : null;
+}
+
+/**
+ * Reads `X-Agent-Harness`. Returns `{ harness: null }` when absent/blank,
+ * `{ harness }` when it names an allowed harness, and `{ invalid: true }`
+ * otherwise. Only mutations act on `invalid`; reads ignore it.
+ */
+export function readDeclaredHarness(req) {
+  const value = req.headers?.['x-agent-harness'];
+  const first = Array.isArray(value) ? value[0] : value;
+  if (first === undefined || first === null) return { harness: null };
+  if (typeof first !== 'string') return { invalid: true };
+  const name = first.trim().toLowerCase();
+  if (name === '') return { harness: null };
+  if (!allowedHarnesses().includes(name)) return { invalid: true };
+  return { harness: name };
+}
+
+/**
+ * A caller-declared `X-Agent-Harness` disagreed with the harness the
+ * credential binds. Served with the bound value; audited like
+ * `identity_binding_mismatch`. Never an auth failure.
+ */
+export function emitHarnessBindingMismatch(req, declared, bound, scope) {
+  const scopeName = scope || defaultProjectName();
+  const agentId = req.caller?.agent_id || 'anonymous';
+  const declaredLabel = sanitizeDeclaredLabel(declared);
+  const boundLabel = sanitizeDeclaredLabel(bound);
+  console.warn(
+    `[kanban auth] harness_binding_mismatch on ${req.method} ${req.originalUrl} ` +
+    `(project: ${scopeName}, agent: ${sanitizeDeclaredLabel(agentId)}) ` +
+    `declared: '${declaredLabel}' — serving with credential-bound harness '${boundLabel}'`
+  );
+  emitAudit({
+    ts: new Date().toISOString(),
+    kind: 'harness_binding_mismatch',
+    project: scopeName,
+    task: null,
+    actor: agentId,
+    reason: `declared '${declaredLabel}' conflicts with credential-bound harness '${boundLabel}'`,
+  });
+}
+
+/** The plain 400 an off-allowlist harness gets on a mutation (never an auth failure). */
+function rejectInvalidHarness(res, detail = 'X-Agent-Harness header') {
+  return res.status(400).json({
+    error: `Invalid ${detail}. Allowed values: ${allowedHarnesses().join(', ')}`,
+    allowed_harnesses: allowedHarnesses(),
+  });
+}
+
+/**
+ * Settles `req.caller.harness` at a successful mutation exit: a bound harness
+ * (credential or session) wins; otherwise the validated header; otherwise null.
+ *
+ * A bound harness passed only a FORMAT check at parse time; it is checked
+ * against the allowlist here, per request. Returns false when it is not on
+ * the list, and the caller answers a plain 400 for that one credential
+ * instead of recording an unlisted harness (the token map stays valid).
+ */
+function bindCallerHarness(req, declaredHarness, boundHarness = null, scope = null) {
+  if (boundHarness && !allowedHarnesses().includes(boundHarness)) return false;
+  if (boundHarness) {
+    if (declaredHarness && declaredHarness !== boundHarness) {
+      emitHarnessBindingMismatch(req, declaredHarness, boundHarness, scope);
+    }
+    req.caller.harness = boundHarness;
+    req.caller.harnessSource = 'credential';
+    return true;
+  }
+  req.caller.harness = declaredHarness || null;
+  req.caller.harnessSource = declaredHarness ? 'header' : null;
+  return true;
+}
+
 function parseProjectTokensUncached(raw) {
   if (raw === undefined || raw === null || String(raw).trim() === '') return null;
   let parsed;
@@ -105,7 +221,7 @@ function parseProjectTokensUncached(raw) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { malformed: true };
   }
-  const normalizeCredential = (token, role, agentId) => {
+  const normalizeCredential = (token, role, agentId, harness) => {
     if (typeof token !== 'string' || token === '') return null;
     let normalizedRole = null;
     if (role !== undefined && role !== null) {
@@ -123,8 +239,17 @@ function parseProjectTokensUncached(raw) {
       boundAgentId = normalizeAgentId(agentId);
       if (!boundAgentId) return null;
     }
+    // v3.22.0: optional credential-bound harness. FORMAT only — allowlist
+    // membership is checked per request, so editing KANBAN_AGENT_HARNESSES can
+    // never turn the whole token map malformed (which would 503 every write).
+    let boundHarness = null;
+    if (harness !== undefined && harness !== null) {
+      boundHarness = normalizeHarnessFormat(harness);
+      if (!boundHarness) return null;
+    }
     const cred = { token, role: normalizedRole };
     if (boundAgentId) cred.agent_id = boundAgentId;
+    if (boundHarness) cred.harness = boundHarness;
     return cred;
   };
   const map = new Map();
@@ -141,7 +266,7 @@ function parseProjectTokensUncached(raw) {
         return { malformed: true };
       }
       if (typeof value.token === 'string') {
-        const cred = normalizeCredential(value.token, value.role, value.agent_id);
+        const cred = normalizeCredential(value.token, value.role, value.agent_id, value.harness);
         if (!cred) return { malformed: true };
         creds = [cred];
       } else if (Array.isArray(value.credentials)) {
@@ -149,7 +274,7 @@ function parseProjectTokensUncached(raw) {
         creds = [];
         for (const entry of value.credentials) {
           const cred = entry && typeof entry === 'object' && !Array.isArray(entry)
-            ? normalizeCredential(entry.token, entry.role, entry.agent_id)
+            ? normalizeCredential(entry.token, entry.role, entry.agent_id, entry.harness)
             : null;
           if (!cred) return { malformed: true };
           creds.push(cred);
@@ -202,6 +327,19 @@ function parseProjectTokensUncached(raw) {
   }
   for (const agents of boundAgentsByToken.values()) {
     if (agents.size > 1) return { malformed: true };
+  }
+  // v3.22.0 — same rule for a bound harness: one token, one harness.
+  const boundHarnessesByToken = new Map();
+  for (const creds of map.values()) {
+    for (const cred of creds) {
+      if (!cred.harness) continue;
+      const harnesses = boundHarnessesByToken.get(cred.token) || new Set();
+      harnesses.add(cred.harness);
+      boundHarnessesByToken.set(cred.token, harnesses);
+    }
+  }
+  for (const harnesses of boundHarnessesByToken.values()) {
+    if (harnesses.size > 1) return { malformed: true };
   }
   return { map };
 }
@@ -786,9 +924,18 @@ export function createAuthMiddleware() {
     const declaredAgentId = declaredHeaderIdentity(req);
     const rawRole = req.headers['x-agent-role'] || null;
     const role = typeof rawRole === 'string' ? rawRole.toLowerCase() : null;
-    req.caller = { agent_id: declaredAgentId, role };
+    // v3.22.0: the declared harness. On a read an invalid value is silently
+    // dropped (a read never 400s on it); on a mutation it is a client error.
+    const declaredHarness = readDeclaredHarness(req);
+    req.caller = { agent_id: declaredAgentId, role, harness: declaredHarness.harness ?? null };
 
     const isMutation = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method);
+    if (isMutation && declaredHarness.invalid) {
+      // A plain validation error, NOT an auth failure: no rejectFailedAuth, no
+      // failed-auth strike. Answered before any branch below runs, so nothing
+      // can be written with an invalid declaration on any path.
+      return rejectInvalidHarness(res);
+    }
     if (!isMutation) {
       // Deep-review (auth P2): attach the caller's AUTHORIZED PROJECTS to every
       // read, not only when read-auth is on — item reads, metrics, milestones,
@@ -836,6 +983,7 @@ export function createAuthMiddleware() {
         privileged: false,
         adminCredential: false,
         masterUnlock: true,
+        harness: null,
       };
       return next();
     }
@@ -954,8 +1102,17 @@ export function createAuthMiddleware() {
         source: 'session',
         scope: scopes[0],
       });
+      // v3.22.0: a session minted from a harness-bound credential carries it.
+      if (!bindCallerHarness(req, declaredHarness.harness, session.harness || null, scopes[0])) {
+        return rejectInvalidHarness(res, 'credential-bound harness');
+      }
       return next();
     }
+
+    // v3.22.0: the harness a project credential binds (if any), settled at the
+    // final successful exit below.
+    let credentialHarness = null;
+    let harnessScope = null;
 
     if (projectTokens) {
       // §2.3 per-project isolation. Authorize against EVERY project the request
@@ -991,6 +1148,8 @@ export function createAuthMiddleware() {
         if (requireBoundCredentials() && !binding.agent_id) {
           return rejectUnboundCredential(req, res);
         }
+        credentialHarness = binding.harness || null;
+        harnessScope = bindingScope;
         // A per-project token is by-convention a worker credential: functional
         // roles (builder/reviewer/tester) stay assertable, privileged ops do not.
         req.caller.privileged = false;
@@ -1069,6 +1228,9 @@ export function createAuthMiddleware() {
       });
     }
 
+    if (!bindCallerHarness(req, declaredHarness.harness, credentialHarness, harnessScope)) {
+      return rejectInvalidHarness(res, 'credential-bound harness');
+    }
     next();
   };
 }
