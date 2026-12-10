@@ -147,23 +147,39 @@ function readScopeAllows(req, taskProject) {
 
 // --- Collection ---------------------------------------------------------
 
+/**
+ * v3.22.0: `?harness=<name>` narrows a listing to cards that involve that
+ * harness (any `stage_harnesses` value, or `last_actor.harness`). A read never
+ * 400s: an unknown or malformed value simply matches nothing. Absent/blank
+ * means no filter.
+ */
+function harnessFilterFrom(req) {
+  const raw = req.query?.harness;
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== 'string' || first.trim() === '') return null;
+  const wanted = first.trim().toLowerCase();
+  return (t) => store.taskMatchesHarness(t, wanted);
+}
+
 router.get('/', asyncHandler(async (req, res) => {
   // §2.8 lazy sweep before every list read.
   await store.runArchiveSweep({ lazy: true });
   const project = resolveProjectFromReq(req);
   const authorized = getAuthorizedProjects(req);
+  const byHarness = harnessFilterFrom(req);
+  const narrow = (list) => (byHarness ? list.filter(byHarness) : list);
 
   if (authorized instanceof Set) {
     if (project) {
       if (!authorized.has(project)) return res.json([]);
-      return res.json(store.getTasks(project));
+      return res.json(narrow(store.getTasks(project)));
     }
-    return res.json(store.getTasks().filter((t) => authorized.has(t.project)));
+    return res.json(narrow(store.getTasks().filter((t) => authorized.has(t.project))));
   }
 
   // Master password: a caller with neither a credential nor the unlock gets
   // the summary shape (the scoped branches above always hold a credential).
-  res.json(shapeTasksFor(req, store.getTasks(project)));
+  res.json(shapeTasksFor(req, narrow(store.getTasks(project))));
 }));
 
 /**
@@ -687,7 +703,9 @@ router.post('/:id/logs', asyncHandler(async (req, res) => {
 
   const guard = resolveExpectedVersion(req);
   const result = await store.appendLog(
-        req.params.id, agentId, message, resolveProjectFromReq(req), guard || {},
+        req.params.id, agentId, message, resolveProjectFromReq(req),
+        // v3.22.0: the caller's role + validated harness ride on the entry.
+        { ...(guard || {}), caller: req.caller || {} },
         );
   if (result.error) {
     if (result.status === 409 && result.details) {
@@ -750,7 +768,9 @@ router.post('/:id/comments', asyncHandler(async (req, res) => {
 
   const guard = resolveExpectedVersion(req);
   const result = await store.addComment(
-        req.params.id, agentId, message, resolveProjectFromReq(req), guard || {},
+        req.params.id, agentId, message, resolveProjectFromReq(req),
+        // v3.22.0: the caller's role + validated harness ride on the entry.
+        { ...(guard || {}), caller: req.caller || {} },
         );
   if (result.error) {
     if (result.status === 409 && result.details) {
