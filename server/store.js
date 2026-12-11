@@ -2214,8 +2214,13 @@ export async function addIssue(id, issueId, project, { expected_version: expecte
  * are a discussion surface. Mirrors appendLog: §2.6 CAS guard, escapeHtml on
  * both fields, exactly one version bump, KB-05 persist-first ordering. NOT in
  * patchTask's allowlist — the only write path is this function.
+ *
+ * v3.22.1: the entry also carries the caller's `role` + validated `harness`
+ * (server-owned, from `caller`; null for a direct store call), like an
+ * `agent_logs` entry. A comment deliberately does NOT move `last_actor`: it is
+ * discussion, not a write to the card's work state.
  */
-export async function addComment(id, agentId, message, project, { expected_version: expectedVersion } = {}) {
+export async function addComment(id, agentId, message, project, { expected_version: expectedVersion, caller = null } = {}) {
   return withMutationLock(async () => {
     const task = getTask(id, project);
     if (!task) return { error: 'Task not found', status: 404 };
@@ -2243,6 +2248,8 @@ export async function addComment(id, agentId, message, project, { expected_versi
       timestamp: new Date().toISOString(),
       message: escapeHtml(message),
       agent_id: escapeHtml(agentId),
+      // v3.22.1: role + harness of the caller (null for a direct store call).
+      ...logAttribution(caller),
     });
     candidate.updated = new Date().toISOString();
     // §2.6: a committed comment advances version by exactly one (which also

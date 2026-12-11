@@ -48,6 +48,9 @@ export type Comment = {
   timestamp: string
   message: string
   agent_id: string
+  /** v3.22.1: the commenter's role and validated harness (absent on older entries). */
+  role?: string | null
+  harness?: string | null
 }
 
 export type Task = {

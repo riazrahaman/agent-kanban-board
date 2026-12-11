@@ -141,14 +141,23 @@ export function normalizeHarnessFormat(value) {
  * Reads `X-Agent-Harness`. Returns `{ harness: null }` when absent/blank,
  * `{ harness }` when it names an allowed harness, and `{ invalid: true }`
  * otherwise. Only mutations act on `invalid`; reads ignore it.
+ *
+ * v3.22.1: a header sent more than once reaches us comma-joined (Node folds
+ * repeated header lines into "codex, codex"). That is accepted when EVERY
+ * comma-separated part normalises to the same allowed name; differing parts,
+ * an empty part or an off-allowlist part stay invalid. An array value (an
+ * embedder passing raw header lists) is joined and judged by the same rule.
  */
 export function readDeclaredHarness(req) {
   const value = req.headers?.['x-agent-harness'];
-  const first = Array.isArray(value) ? value[0] : value;
-  if (first === undefined || first === null) return { harness: null };
-  if (typeof first !== 'string') return { invalid: true };
-  const name = first.trim().toLowerCase();
-  if (name === '') return { harness: null };
+  if (value === undefined || value === null) return { harness: null };
+  const parts = Array.isArray(value) ? value : [value];
+  if (parts.some((p) => typeof p !== 'string')) return { invalid: true };
+  const joined = parts.join(',');
+  if (joined.trim() === '') return { harness: null };
+  const names = joined.split(',').map((p) => p.trim().toLowerCase());
+  const name = names[0];
+  if (names.some((n) => n !== name)) return { invalid: true };
   if (!allowedHarnesses().includes(name)) return { invalid: true };
   return { harness: name };
 }
