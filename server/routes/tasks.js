@@ -769,7 +769,8 @@ router.post('/:id/comments', asyncHandler(async (req, res) => {
   const guard = resolveExpectedVersion(req);
   const result = await store.addComment(
         req.params.id, agentId, message, resolveProjectFromReq(req),
-        // v3.22.0: the caller's role + validated harness ride on the entry.
+        // v3.22.1: the caller's role + validated harness ride on the comment
+        // entry (never from the body). A comment does not move last_actor.
         { ...(guard || {}), caller: req.caller || {} },
         );
   if (result.error) {
