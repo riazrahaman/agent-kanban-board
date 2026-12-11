@@ -13,10 +13,13 @@
  *   - cards record `stage_harnesses[status]` next to `stage_owners`, a
  *     `last_actor {agent_id, role, harness}`, and every caller-written
  *     `agent_logs` entry carries `role` + `harness`. All server-owned.
+ *   - v3.22.1: a header repeated with one name ("codex, codex") is accepted;
+ *     comment entries carry `role` + `harness` too (without moving last_actor).
  */
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import http from 'node:http';
 import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -464,6 +467,136 @@ describe('harness: attribution over HTTP (json backend)', () => {
     assert.ok(r.status === 204 || r.status === 200, `preflight ${r.status}`);
     assert.match(String(r.headers.get('access-control-allow-headers')).toLowerCase(), /x-agent-harness/);
   });
+
+  // v3.22.1: real duplicate header LINES (fetch would fold them client-side).
+  const rawCall = (method, route, harnessValues, { token = TOK.builder, agent = 'b20', body } = {}) =>
+    new Promise((resolve, reject) => {
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      const req = http.request(`${baseUrl}${route}`, {
+        method,
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'Content-Type': 'application/json',
+          ...(agent ? { 'X-Agent-Id': agent } : {}),
+          'X-Agent-Harness': harnessValues,
+          ...(payload !== undefined ? { 'Content-Length': Buffer.byteLength(payload) } : {}),
+        },
+      }, (res) => {
+        let data = '';
+        res.on('data', (c) => { data += c; });
+        res.on('end', () => {
+          let parsed = null;
+          try { parsed = JSON.parse(data); } catch { parsed = null; }
+          resolve({ status: res.statusCode, body: parsed });
+        });
+      });
+      req.on('error', reject);
+      if (payload !== undefined) req.write(payload);
+      req.end();
+    });
+
+  it('H20. a harness header sent twice with the same name is accepted (writes no longer 400)', async () => {
+    await makeReady('h-dup');
+    const claimed = await rawCall('POST', `/api/tasks/h-dup/claim?project=${PROJECT}`, ['codex', 'codex'], { body: {} });
+    assert.equal(claimed.status, 200, claimed.body?.error);
+    assert.equal(claimed.body.stage_harnesses.IN_PROGRESS, 'codex');
+    assert.equal(claimed.body.last_actor.harness, 'codex');
+    // Already comma-joined, mixed case and spacing: still one name.
+    const logged = await rawCall('POST', `/api/tasks/h-dup/logs?project=${PROJECT}`, 'Codex ,codex', { body: { message: 'm' } });
+    assert.equal(logged.status, 200, logged.body?.error);
+    assert.equal(logged.body.agent_logs.at(-1).harness, 'codex');
+  });
+
+  it('H21. differing, empty or off-allowlist parts stay a plain 400; nothing written; no strike; reads unaffected', async () => {
+    const before = await makeReady('h-dup-bad');
+    resetAuthLimits();
+    for (const value of [['codex', 'claude'], 'codex, claude', ['codex', 'cursor'], 'codex, ', 'codex,,codex']) {
+      const r = await rawCall('POST', `/api/tasks/h-dup-bad/logs?project=${PROJECT}`, value, { body: { message: 'x' } });
+      assert.equal(r.status, 400, JSON.stringify(value));
+      assert.match(r.body.error, /X-Agent-Harness/);
+      assert.deepEqual(r.body.allowed_harnesses, [...DEFAULT_AGENT_HARNESSES]);
+    }
+    assert.equal(store.getTask('h-dup-bad', PROJECT).version, before.version, 'nothing written');
+    assert.equal(trackedAuthIpCount(), 0, 'no failed-auth strike');
+    const read = await rawCall('GET', `/api/tasks?project=${PROJECT}`, ['codex', 'claude'], { token: null, agent: null });
+    assert.equal(read.status, 200, 'a read never 400s on the header');
+  });
+
+  it('H22. credential binding is unchanged for duplicated headers', async () => {
+    await makeReady('h-dup-bound');
+    const start = audits.length;
+    const same = await rawCall('POST', `/api/tasks/h-dup-bound/claim?project=${PROJECT}`, ['codex', 'codex'], { token: TOK.boundCodex, agent: null, body: {} });
+    assert.equal(same.status, 200, same.body?.error);
+    assert.equal(same.body.last_actor.harness, 'codex');
+    assert.equal(audits.slice(start).filter((e) => e.kind === 'harness_binding_mismatch').length, 0, 'matching duplicate is no mismatch');
+
+    const other = await rawCall('POST', `/api/tasks/h-dup-bound/logs?project=${PROJECT}`, ['claude', 'claude'], { token: TOK.boundCodex, agent: null, body: { message: 'm' } });
+    assert.equal(other.status, 200, other.body?.error);
+    assert.equal(other.body.agent_logs.at(-1).harness, 'codex', 'the bound harness wins');
+    const mismatch = audits.slice(start).find((e) => e.kind === 'harness_binding_mismatch');
+    assert.ok(mismatch, 'audited');
+    assert.match(mismatch.reason, /declared 'claude' conflicts/, 'the normalised single name is audited');
+
+    const mixed = await rawCall('POST', `/api/tasks/h-dup-bound/logs?project=${PROJECT}`, ['codex', 'claude'], { token: TOK.boundCodex, agent: null, body: { message: 'm' } });
+    assert.equal(mixed.status, 400, 'differing parts are invalid even on a bound credential');
+  });
+
+  it('H23. a comment records the caller role + harness, never moves last_actor, and ignores body forgery', async () => {
+    await makeReady('h-comment');
+    const claimed = await call(baseUrl, `/api/tasks/h-comment/claim?project=${PROJECT}`, {
+      method: 'POST', headers: headers(TOK.builder, { agent: 'b5', harness: 'codex' }), body: '{}',
+    });
+    assert.equal(claimed.response.status, 200, claimed.body?.error);
+    const actorBefore = claimed.body.last_actor;
+
+    const commented = await call(baseUrl, `/api/tasks/h-comment/comments?project=${PROJECT}`, {
+      method: 'POST', headers: headers(TOK.reviewer, { agent: 'r5', harness: 'claude' }),
+      body: JSON.stringify({ message: 'looks fine', role: 'releaser', harness: 'devin', agent_id: 'ghost' }),
+    });
+    assert.equal(commented.response.status, 200, commented.body?.error);
+    const entry = commented.body.comments.at(-1);
+    assert.equal(entry.agent_id, 'r5');
+    assert.equal(entry.role, 'reviewer', 'role from the credential, not the body');
+    assert.equal(entry.harness, 'claude', 'harness from the validated header, not the body');
+    assert.equal(commented.body.version, claimed.body.version + 1);
+    assert.deepEqual(commented.body.last_actor, actorBefore, 'a comment never moves last_actor');
+
+    // No harness declared: recorded as null.
+    const plain = await call(baseUrl, `/api/tasks/h-comment/comments?project=${PROJECT}`, {
+      method: 'POST', headers: headers(TOK.builder, { agent: 'b5' }), body: JSON.stringify({ message: 'note' }),
+    });
+    assert.equal(plain.body.comments.at(-1).harness, null);
+    assert.equal(plain.body.comments.at(-1).role, 'builder');
+
+    // A bound credential wins over the header on comments too.
+    const bound = await call(baseUrl, `/api/tasks/h-comment/comments?project=${PROJECT}`, {
+      method: 'POST', headers: headers(TOK.boundCodex, { harness: 'pi' }), body: JSON.stringify({ message: 'bound' }),
+    });
+    assert.equal(bound.response.status, 200, bound.body?.error);
+    assert.equal(bound.body.comments.at(-1).harness, 'codex');
+    assert.equal(bound.body.comments.at(-1).agent_id, 'codex-builder');
+
+    // Forged comments on create / PATCH are still ignored.
+    const created = await call(baseUrl, '/api/tasks', {
+      method: 'POST', headers: headers(TOK.builder, { agent: 'b5', harness: 'pi' }),
+      body: JSON.stringify({ id: 'h-comment-forge', project: PROJECT, title: 'f', status: 'BACKLOG', round: 1,
+        comments: [{ timestamp: 't', message: 'fake', agent_id: 'ghost', role: 'releaser', harness: 'devin' }] }),
+    });
+    assert.equal(created.response.status, 201, created.body?.error);
+    assert.deepEqual(created.body.comments, []);
+  });
+
+  it('H24. comment attribution survives a JSON reload; locked summary readers get none of it', async () => {
+    store.setStorage(null);
+    await store.loadStore();
+    const t = store.getTask('h-comment', PROJECT);
+    const c = t.comments.find((e) => e.agent_id === 'r5');
+    assert.equal(c.role, 'reviewer');
+    assert.equal(c.harness, 'claude');
+    const red = redactTaskDetails(t);
+    assert.deepEqual(red.comments, []);
+    assert.ok(!red.activity.some((a) => a.agent_id === 'r5'), 'activity is derived from logs only, never comments');
+  });
 });
 
 describe('harness: storage + migration', () => {
@@ -480,6 +613,8 @@ describe('harness: storage + migration', () => {
         stage_harnesses: { IN_PROGRESS: 'opencode' },
         last_actor: { agent_id: 'b1', role: 'builder', harness: 'opencode' },
         agent_logs: [{ timestamp: 't', message: 'm', agent_id: 'b1', role: 'builder', harness: 'opencode' }],
+        // v3.22.1: comment entries carry role + harness too.
+        comments: [{ timestamp: 't', message: 'c', agent_id: 'r1', role: 'reviewer', harness: 'hermes' }],
       };
       await storage.saveTask(card);
       const loaded = (await storage.load()).find((t) => t.id === 'g1');
@@ -487,6 +622,8 @@ describe('harness: storage + migration', () => {
       assert.deepEqual(loaded.last_actor, { agent_id: 'b1', role: 'builder', harness: 'opencode' });
       assert.equal(loaded.agent_logs[0].harness, 'opencode');
       assert.equal(loaded.agent_logs[0].role, 'builder');
+      assert.equal(loaded.comments[0].harness, 'hermes');
+      assert.equal(loaded.comments[0].role, 'reviewer');
 
       const legacy = storage.serializeCard({ id: 'old', title: 'o', status: 'READY', stage_owners: {} }, 'READY');
       assert.equal('stage_harnesses' in legacy, false);

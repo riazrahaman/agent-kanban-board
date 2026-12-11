@@ -413,7 +413,7 @@ html { scroll-behavior: smooth; }
     <div class="brand">
       <b>Agent Kanban Board</b>
       <span class="crumb">Presenter walkthrough</span>
-      <span class="ver">v3.22.0</span>
+      <span class="ver">v3.22.1</span>
     </div>
     <nav class="topnav" id="nav" aria-label="Sections">
       <a href="#idea">Idea</a>
@@ -757,7 +757,7 @@ curl -X PATCH "$B/demo-01?project=demo" -H "$T_TEST" -H "X-Agent-Role: tester" \
         <tr><td>Ask refuses a question</td><td>Rate cap &mdash; 3 per IP per hour, 50 per day by default; a question the model was sent counts even if it then failed or timed out</td><td>Raise <code>KANBAN_ASK_PER_IP_PER_HOUR</code>; on the hosted board, wait</td></tr>
         <tr><td>429 on requests with a wrong token</td><td>Failed-auth throttling, on by default since v3.13.0 (60 failures per address per window)</td><td>Fix the token; valid credentials are still served. Locally, <code>KANBAN_AUTH_RATE_LIMIT_PER_MIN=0</code> turns it off</td></tr>
         <tr><td><code>400 round must be a positive integer</code></td><td><code>POST /tasks</code> without <code>round</code></td><td>Add <code>"round": 1</code> &mdash; it is required on create</td></tr>
-        <tr><td><code>400 Invalid X-Agent-Harness header</code></td><td>v3.22.0: the harness name is not on the allowlist (<code>claude</code>, <code>codex</code>, <code>agy</code>, <code>hermes</code>, <code>devin</code>, <code>pi</code>, <code>opencode</code> by default; Antigravity is <code>agy</code>). Nothing was written, and it is not a failed-auth strike</td><td>Send one of the values the error lists, or drop the header; <code>KANBAN_AGENT_HARNESSES</code> replaces the list</td></tr>
+        <tr><td><code>400 Invalid X-Agent-Harness header</code></td><td>v3.22.0: the harness name is not on the allowlist (<code>claude</code>, <code>codex</code>, <code>agy</code>, <code>hermes</code>, <code>devin</code>, <code>pi</code>, <code>opencode</code> by default; Antigravity is <code>agy</code>), or (v3.22.1) the header was repeated with differing names. Nothing was written, and it is not a failed-auth strike</td><td>Send one of the values the error lists, or drop the header; <code>KANBAN_AGENT_HARNESSES</code> replaces the list</td></tr>
         <tr><td><code>409 Invalid state transition</code> where you expected <code>403</code></td><td>The edge is illegal, so the role gate never ran</td><td>Reach a state where that edge is legal first</td></tr>
         <tr><td>Board empty in the browser</td><td>Wrong <code>?project=</code>, or a token that cannot see it</td><td>Check <code>GET /api/projects</code> with that token</td></tr>
       </table>
@@ -784,7 +784,7 @@ curl -X PATCH "$B/demo-01?project=demo" -H "$T_TEST" -H "X-Agent-Role: tester" \
 
   <footer>
     <p class="mono">agent-kanban.riazrahaman.com &nbsp;·&nbsp; github.com/riazrahaman/agent-kanban-board &nbsp;·&nbsp; MIT</p>
-    <p style="margin-block:8px 0">Agent Kanban Board v3.22.0. This page is kept in the repository at <code>docs/presentation/index.html</code> and is version-pinned by the test suite, so a release that leaves it behind fails CI. Built, reviewed and released by agents coordinating through the board itself.</p>
+    <p style="margin-block:8px 0">Agent Kanban Board v3.22.1. This page is kept in the repository at <code>docs/presentation/index.html</code> and is version-pinned by the test suite, so a release that leaves it behind fails CI. Built, reviewed and released by agents coordinating through the board itself.</p>
   </footer>
 </div>
 

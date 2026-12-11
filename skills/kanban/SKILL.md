@@ -1,7 +1,7 @@
 ---
 name: kanban
 description: "Strict Kanban-first orchestrator for delegated builds, tasks, and feature workflows using agent-kanban-board. Use when managing tasks on a kanban board, orchestrating builder, reviewer, and tester agent workflows, or deploying the local agent-kanban-board server."
-version: 3.22.0
+version: 3.22.1
 ---
 
 # Kanban Orchestrator Protocol
@@ -39,9 +39,9 @@ Check for these fields in the following order:
 > | Pi | `pi` |
 > | opencode | `opencode` |
 >
-> The server lowercases and trims the value and checks it against that allowlist (an operator may replace the list with `KANBAN_AGENT_HARNESSES`). On a **mutation**, a value outside the list is a plain `400` whose error names the allowed values (body field `allowed_harnesses`), and **nothing is written**. It is not an auth failure, so it never counts toward the failed-auth `429`. Fix the header and retry. On a **read** the header is ignored. Omitting it records `null` (allowed, but do not omit it).
+> The server lowercases and trims the value and checks it against that allowlist (an operator may replace the list with `KANBAN_AGENT_HARNESSES`). On a **mutation**, a value outside the list is a plain `400` whose error names the allowed values (body field `allowed_harnesses`), and **nothing is written**. It is not an auth failure, so it never counts toward the failed-auth `429`. Fix the header and retry. On a **read** the header is ignored. Omitting it records `null` (allowed, but do not omit it). Send it once; since v3.22.1 a header repeated with the same name (which arrives as `codex, codex`) is accepted, but repeated with differing names it is still a `400`.
 >
-> What the board records (server-owned; a create or PATCH body cannot set them): `stage_harnesses` (the harness that entered each stage, next to `stage_owners`), `last_actor: {agent_id, role, harness}`, and `role` + `harness` on every `agent_logs` entry you write. `GET /tasks?project=X&harness=codex` lists the cards that involve a harness (any stage or the last actor). The board shows a `codex · builder` chip for the last actor.
+> What the board records (server-owned; a create or PATCH body cannot set them): `stage_harnesses` (the harness that entered each stage, next to `stage_owners`), `last_actor: {agent_id, role, harness}`, and `role` + `harness` on every `agent_logs` entry and (v3.22.1+) every comment you write. A comment does not change `last_actor`. `GET /tasks?project=X&harness=codex` lists the cards that involve a harness (any stage or the last actor). The board shows a `codex · builder` chip for the last actor.
 >
 > Optional binding: a `KANBAN_PROJECT_TOKENS` credential may carry `"harness": "codex"`. The bound value then wins over the header, and a conflicting header is audited as `harness_binding_mismatch`. Sessions minted from that credential keep the binding. One token cannot be bound to different harnesses across projects. A bound harness must also be on the board's allowlist, or that credential's writes get the same `400`.
 >
