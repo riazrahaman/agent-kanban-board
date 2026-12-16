@@ -246,6 +246,9 @@ jobs:
           fi
 
           status="$(printf '%s' "$body" | jq -r '.deploy_drift.status // "unknown"')"
+          # `reason` (additive since v3.12.7) says WHY: `in_sync` alone also covers
+          # `behind_within_grace`, i.e. a build still BEHIND the newest release.
+          reason="$(printf '%s' "$body" | jq -r '.deploy_drift.reason // "unknown"')"
           running="$(printf '%s' "$body" | jq -r '.deploy_drift.running // .version // "unknown"')"
           latest="$(printf '%s' "$body" | jq -r '.deploy_drift.latest_tag // "unknown"')"
           checked="$(printf '%s' "$body" | jq -r '.deploy_drift.checked_at // "never"')"
@@ -253,13 +256,14 @@ jobs:
 
           {
             echo "status=$status"
+            echo "reason=$reason"
             echo "running=$running"
             echo "latest=$latest"
             echo "checked=$checked"
             echo "since=$since"
           } >> "$GITHUB_OUTPUT"
 
-          echo "deploy_drift: status=$status running=v$running latest=v$latest checked=$checked since=$since"
+          echo "deploy_drift: status=$status reason=$reason running=v$running latest=v$latest checked=$checked since=$since"
           case "$status" in
             drift)
               printf '%s' "Deploy drift: live v${running}, latest tag v${latest}" > "$RUNNER_TEMP/drift-title"
@@ -285,10 +289,24 @@ jobs:
               echo "DRIFT_ACTION=open" >> "$GITHUB_ENV"
               ;;
             in_sync)
-              printf '%s\n' \
-                "Back in sync: the live board now runs \`v${running}\`, matching the newest release \`v${latest}\`. Closing." \
-                > "$RUNNER_TEMP/drift-close"
-              echo "DRIFT_ACTION=close" >> "$GITHUB_ENV"
+              # Close ONLY when the live build has really caught up. The server
+              # also reports `in_sync` with reason `behind_within_grace` while it is
+              # still behind the newest release (inside the grace window, which
+              # restarts with the server); closing then would drop a live drift.
+              case "$reason" in
+                match|running_ahead)
+                  printf '%s\n' \
+                    "Back in sync: the live board now runs \`v${running}\` (${reason}) against the newest release \`v${latest}\`. Closing." \
+                    > "$RUNNER_TEMP/drift-close"
+                  {
+                    echo "DRIFT_ACTION=close"
+                    echo "DRIFT_REASON=$reason"
+                  } >> "$GITHUB_ENV"
+                  ;;
+                *)
+                  echo "::notice::deploy_drift is in_sync but reason is '$reason' (live v$running, newest v$latest); leaving any open drift issue as it is."
+                  ;;
+              esac
               ;;
             unknown)
               echo "::notice::deploy_drift is 'unknown' — the board could not reach GitHub. Not an outage; not a drift."
@@ -327,7 +345,8 @@ jobs:
           fi
 
       - name: Close the drift issue when back in sync
-        if: env.DRIFT_ACTION == 'close'
+        # Guarded on the REASON, never on `status == 'in_sync'`: see the health step.
+        if: env.DRIFT_ACTION == 'close' && (env.DRIFT_REASON == 'match' || env.DRIFT_REASON == 'running_ahead')
         run: |
           set -euo pipefail
           existing="$(gh issue list --label "$DRIFT_LABEL" --state open --limit 100 \
