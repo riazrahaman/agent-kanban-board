@@ -4,17 +4,46 @@ name: Deploy drift
 #
 # Railway runs with `checkSuites: true`, so a red CI does not fail a deployment:
 # it SKIPS it, and the previous build keeps serving with a green /api/health.
-# Nothing is broken, so nothing alerts. This job reads the board's own
-# `/api/health` → `deploy_drift` (computed by the server every 30 minutes) and
-# turns a skipped deploy into ONE GitHub issue labelled `ops`.
+# Nothing is broken, so nothing alerts. This job turns a skipped (or stuck)
+# deploy into ONE GitHub issue labelled `ops`, and closes it once the live board
+# has caught up.
+#
+# v3.23.0 — EVENT-DRIVEN, not polled. The old `*/30` cron re-read a cached
+# verdict 48 times a day and still took up to two hours to notice a skip. The
+# job now runs when CI on main COMPLETES (`workflow_run`):
+#
+#   - CI failed     -> the deploy for that commit is certainly skipped: open or
+#                      update the drift issue immediately (no grace window).
+#   - CI succeeded  -> read the version the commit ships (server/package.json at
+#                      head_sha) and poll the live /api/health `.version` for up
+#                      to ~20 min. Live == expected (or ahead) closes the issue;
+#                      still behind at the deadline opens it ("deploy slow or
+#                      failed on Railway"). A board that never answers is a
+#                      warning only - never a success, never a drift.
+#   - superseded    -> head_sha is no longer the tip of main: the newer push has
+#                      its own CI run and its own verdict, so this one stops.
+#
+# A daily schedule and manual dispatch remain as the SAFETY NET: they read the
+# board's own `/api/health` -> `deploy_drift` verdict (the in-app monitor in
+# server/deployDrift.js) exactly as before.
 #
 # A drift is REPORTED, never raised as a CI failure: a red run here would be
 # indistinguishable from the workflow itself being broken. The job only fails on
 # an unexpected error (an unparseable payload, a gh failure).
+#
+# Only GITHUB_TOKEN is used. No new secret.
 
 on:
+  # COUPLING: `workflows` matches CI by its display NAME, i.e. `name: CI` in
+  # .github/workflows/ci.yml. Renaming that workflow silently disables this
+  # trigger; server/test/kanban.deploydriftworkflow.test.js pins the pair.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # Safety net only (once a day), not the detector.
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '17 5 * * *'
   workflow_dispatch:
 
 permissions:
@@ -28,17 +57,184 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # The success branch polls for up to POLL_ATTEMPTS x POLL_INTERVAL_S.
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # There is no `actions/checkout` in this job — it only needs the public
-      # health endpoint. Without a working tree `gh` cannot infer the repository
-      # and dies with "fatal: not a git repository"; GH_REPO supplies it directly.
+      # health endpoint and the GitHub API. Without a working tree `gh` cannot
+      # infer the repository and dies with "fatal: not a git repository";
+      # GH_REPO supplies it directly.
       GH_REPO: ${{ github.repository }}
       HEALTH_URL: https://agent-kanban.riazrahaman.com/api/health
       DRIFT_LABEL: ops
+      # Event fields go through env, never inline `${{ }}` in a script.
+      EVENT_NAME: ${{ github.event_name }}
+      CI_EVENT: ${{ github.event.workflow_run.event }}
+      CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      CI_RUN_URL: ${{ github.event.workflow_run.html_url }}
+      POLL_ATTEMPTS: '20'
+      POLL_INTERVAL_S: '60'
     steps:
+      - name: Classify the trigger
+        id: trigger
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "workflow_run" ]; then
+            echo "mode=safety_net" >> "$GITHUB_OUTPUT"
+            echo "Trigger: $EVENT_NAME -> safety net (read deploy_drift from /api/health)"
+            exit 0
+          fi
+          # `branches: [main]` filters on head_branch, which a pull request from
+          # a branch named `main` also matches. Only a PUSH to main deploys.
+          if [ "$CI_EVENT" != "push" ]; then
+            echo "::notice::CI run was triggered by '$CI_EVENT', not a push to main; nothing deploys from it."
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tip="$(gh api "repos/${GH_REPO}/commits/main" --jq .sha 2>/dev/null || true)"
+          if [ -n "$tip" ] && [ "$tip" != "$HEAD_SHA" ]; then
+            echo "::notice::CI finished for ${HEAD_SHA:0:7}, but main is now at ${tip:0:7}; the newer push has its own CI run. Superseded."
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$CI_CONCLUSION" in
+            success) mode=ci_success ;;
+            failure|timed_out|startup_failure) mode=ci_failure ;;
+            *)
+              echo "::notice::CI conclusion '$CI_CONCLUSION' for ${HEAD_SHA:0:7} says nothing about the deploy; no verdict."
+              mode=skip
+              ;;
+          esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Trigger: CI $CI_CONCLUSION on main at ${HEAD_SHA:0:7} -> $mode"
+
+      - name: CI failed on main - the deploy is skipped
+        id: cifail
+        if: steps.trigger.outputs.mode == 'ci_failure'
+        run: |
+          set -euo pipefail
+          short="${HEAD_SHA:0:7}"
+          printf '%s' "Deploy drift: CI ${CI_CONCLUSION} on main at ${short}, deploy skipped" > "$RUNNER_TEMP/drift-title"
+          printf '%s\n' \
+            "CI on \`main\` finished with **${CI_CONCLUSION}** for commit \`${HEAD_SHA}\`." \
+            "" \
+            "| field | value |" \
+            "| :-- | :-- |" \
+            "| commit | \`${HEAD_SHA}\` |" \
+            "| CI run | ${CI_RUN_URL} |" \
+            "" \
+            "**This deploy is SKIPPED, not pending.** The Railway service runs with" \
+            "\`checkSuites: true\`, so a red CI on main never deploys and the previous" \
+            "build keeps serving with a healthy \`/api/health\`." \
+            "" \
+            "Fix CI and push again (or re-run the failed job); the next green CI run" \
+            "on main closes this issue once the live board reports the new version." \
+            "" \
+            "*Filed and closed automatically by \`.github/workflows/deploy-drift.yml\` on CI completion.*" \
+            > "$RUNNER_TEMP/drift-body"
+          echo "DRIFT_ACTION=open" >> "$GITHUB_ENV"
+
+      - name: CI passed on main - wait for the deploy to go live
+        id: deploy
+        if: steps.trigger.outputs.mode == 'ci_success'
+        run: |
+          set -euo pipefail
+          short="${HEAD_SHA:0:7}"
+          expected="$(gh api "repos/${GH_REPO}/contents/server/package.json?ref=${HEAD_SHA}" --jq .content \
+            | base64 -d | jq -r '.version // empty')"
+          if ! [[ "$expected" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::server/package.json at ${short} has no usable version ('$expected')"
+            exit 1
+          fi
+          echo "Expecting the live board to report v${expected} (commit ${short})"
+
+          # True when $1 is a strictly HIGHER version than $2 (plain x.y.z).
+          version_gt() {
+            [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
+          }
+
+          reached=0
+          running=""
+          reason=""
+          attempt=1
+          while [ "$attempt" -le "$POLL_ATTEMPTS" ]; do
+            tip="$(gh api "repos/${GH_REPO}/commits/main" --jq .sha 2>/dev/null || true)"
+            if [ -n "$tip" ] && [ "$tip" != "$HEAD_SHA" ]; then
+              echo "::notice::main moved to ${tip:0:7} while waiting for ${short}; superseded, no verdict."
+              echo "outcome=superseded" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if body="$(curl -fsS --max-time 20 "$HEALTH_URL" 2>/dev/null)"; then
+              reached=1
+              running="$(printf '%s' "$body" | jq -r '.version // empty' 2>/dev/null || true)"
+              if [ "$running" = "$expected" ]; then
+                reason=match
+                break
+              fi
+              if [ -n "$running" ] && version_gt "$running" "$expected"; then
+                reason=running_ahead
+                break
+              fi
+              echo "attempt ${attempt}/${POLL_ATTEMPTS}: live v${running:-?}, waiting for v${expected}"
+            else
+              echo "attempt ${attempt}/${POLL_ATTEMPTS}: ${HEALTH_URL} unreachable"
+            fi
+            if [ "$attempt" -lt "$POLL_ATTEMPTS" ]; then
+              sleep "$POLL_INTERVAL_S"
+            fi
+            attempt=$((attempt + 1))
+          done
+
+          {
+            echo "expected=$expected"
+            echo "running=$running"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ -n "$reason" ]; then
+            echo "outcome=$reason" >> "$GITHUB_OUTPUT"
+            echo "Live board runs v${running} for ${short} (${reason})."
+            printf '%s\n' \
+              "Deploy landed: the live board now runs \`v${running}\` (commit \`${short}\` ships \`v${expected}\`, CI ${CI_RUN_URL}). Closing." \
+              > "$RUNNER_TEMP/drift-close"
+            {
+              echo "DRIFT_ACTION=close"
+              echo "DRIFT_REASON=$reason"
+            } >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          if [ "$reached" -eq 0 ]; then
+            # Unreachable is not evidence either way: warn, file nothing, close nothing.
+            echo "::warning::${HEALTH_URL} never answered while waiting for v${expected}; no deploy verdict for ${short}."
+            echo "outcome=unreachable" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "outcome=timeout" >> "$GITHUB_OUTPUT"
+          printf '%s' "Deploy drift: v${expected} not live after green CI at ${short} (deploy slow or failed on Railway)" > "$RUNNER_TEMP/drift-title"
+          printf '%s\n' \
+            "CI on \`main\` passed for commit \`${HEAD_SHA}\`, but the live board still reports **v${running:-unknown}** instead of **v${expected}**." \
+            "" \
+            "| field | value |" \
+            "| :-- | :-- |" \
+            "| commit | \`${HEAD_SHA}\` |" \
+            "| expected | \`v${expected}\` |" \
+            "| live | \`v${running:-unknown}\` |" \
+            "| CI run | ${CI_RUN_URL} |" \
+            "" \
+            "**The deploy is slow or failed on Railway.** CI was green, so this is not a" \
+            "\`checkSuites\` skip: check the Railway deployment for this commit and" \
+            "redeploy (\`railway up\` or re-run the deployment) if it failed." \
+            "" \
+            "*Filed and closed automatically by \`.github/workflows/deploy-drift.yml\` on CI completion.*" \
+            > "$RUNNER_TEMP/drift-body"
+          echo "DRIFT_ACTION=open" >> "$GITHUB_ENV"
+
       - name: Read deploy_drift from /api/health
         id: health
+        if: steps.trigger.outputs.mode == 'safety_net'
         run: |
           set -euo pipefail
           # The board being down is an expected condition for a health probe, not
@@ -65,7 +261,38 @@ jobs:
 
           echo "deploy_drift: status=$status running=v$running latest=v$latest checked=$checked since=$since"
           case "$status" in
-            in_sync|drift|unknown) ;;
+            drift)
+              printf '%s' "Deploy drift: live v${running}, latest tag v${latest}" > "$RUNNER_TEMP/drift-title"
+              printf '%s\n' \
+                "The live board is running **v${running}**, but the newest release is **v${latest}**." \
+                "" \
+                "| field | value |" \
+                "| :-- | :-- |" \
+                "| running | \`v${running}\` |" \
+                "| latest tag | \`v${latest}\` |" \
+                "| first seen | \`${since}\` |" \
+                "| last check | \`${checked}\` |" \
+                "" \
+                "**Most likely the deploy was SKIPPED, not failed.** A Railway service with" \
+                "\`checkSuites: true\` skips a push-triggered deployment when CI is red, and the" \
+                "previous build keeps serving with a healthy \`/api/health\`." \
+                "" \
+                "Check the CI run for the release commit; once green, redeploy" \
+                "(\`railway up\` or re-run the deployment)." \
+                "" \
+                "*Filed and closed automatically by \`.github/workflows/deploy-drift.yml\` from the board's own \`/api/health\`.*" \
+                > "$RUNNER_TEMP/drift-body"
+              echo "DRIFT_ACTION=open" >> "$GITHUB_ENV"
+              ;;
+            in_sync)
+              printf '%s\n' \
+                "Back in sync: the live board now runs \`v${running}\`, matching the newest release \`v${latest}\`. Closing." \
+                > "$RUNNER_TEMP/drift-close"
+              echo "DRIFT_ACTION=close" >> "$GITHUB_ENV"
+              ;;
+            unknown)
+              echo "::notice::deploy_drift is 'unknown' — the board could not reach GitHub. Not an outage; not a drift."
+              ;;
             *)
               # A field we do not understand is a real bug in this workflow's
               # contract with the server — fail loudly rather than silently skip.
@@ -75,57 +302,32 @@ jobs:
           esac
 
       - name: Open or update the drift issue
-        if: steps.health.outputs.status == 'drift'
-        env:
-          RUNNING: ${{ steps.health.outputs.running }}
-          LATEST: ${{ steps.health.outputs.latest }}
-          CHECKED: ${{ steps.health.outputs.checked }}
-          SINCE: ${{ steps.health.outputs.since }}
+        if: env.DRIFT_ACTION == 'open'
         run: |
           set -euo pipefail
-          title="Deploy drift: live v${RUNNING}, latest tag v${LATEST}"
+          title="$(cat "$RUNNER_TEMP/drift-title")"
 
           # The label must exist before it can be applied (idempotent).
-          gh api "repos/${GITHUB_REPOSITORY}/labels/${DRIFT_LABEL}" >/dev/null 2>&1 \
+          gh api "repos/${GH_REPO}/labels/${DRIFT_LABEL}" >/dev/null 2>&1 \
             || gh label create "$DRIFT_LABEL" --color FBCA04 --description "operator / deployment" >/dev/null
 
+          # ONE issue: every path titles it "Deploy drift: ...", so the lookup
+          # finds it whichever branch filed it.
           existing="$(gh issue list --label "$DRIFT_LABEL" --state open --limit 100 \
             --json number,title \
             --jq '[.[] | select(.title | startswith("Deploy drift:"))][0].number // empty')"
 
-          body="$(printf '%s\n' \
-            "The live board is running **v${RUNNING}**, but the newest release is **v${LATEST}**." \
-            "" \
-            "| field | value |" \
-            "| :-- | :-- |" \
-            "| running | \`v${RUNNING}\` |" \
-            "| latest tag | \`v${LATEST}\` |" \
-            "| first seen | \`${SINCE}\` |" \
-            "| last check | \`${CHECKED}\` |" \
-            "" \
-            "**Most likely the deploy was SKIPPED, not failed.** A Railway service with" \
-            "\`checkSuites: true\` skips a push-triggered deployment when CI is red, and the" \
-            "previous build keeps serving with a healthy \`/api/health\`." \
-            "" \
-            "Check the CI run for the release commit; once green, redeploy" \
-            "(\`railway up\` or re-run the deployment)." \
-            "" \
-            "*Filed and closed automatically by \`.github/workflows/deploy-drift.yml\` from the board's own \`/api/health\`.*")"
-
           if [ -n "$existing" ]; then
             echo "Updating existing deployment-drift issue #${existing}"
-            gh issue comment "$existing" --body "$body"
+            gh issue comment "$existing" --body-file "$RUNNER_TEMP/drift-body"
             gh issue edit "$existing" --title "$title"
           else
             echo "Opening a new deployment-drift issue"
-            gh issue create --title "$title" --label "$DRIFT_LABEL" --body "$body"
+            gh issue create --title "$title" --label "$DRIFT_LABEL" --body-file "$RUNNER_TEMP/drift-body"
           fi
 
       - name: Close the drift issue when back in sync
-        if: steps.health.outputs.status == 'in_sync'
-        env:
-          RUNNING: ${{ steps.health.outputs.running }}
-          LATEST: ${{ steps.health.outputs.latest }}
+        if: env.DRIFT_ACTION == 'close'
         run: |
           set -euo pipefail
           existing="$(gh issue list --label "$DRIFT_LABEL" --state open --limit 100 \
@@ -135,9 +337,5 @@ jobs:
             echo "No open deployment-drift issue; nothing to close."
             exit 0
           fi
-          gh issue comment "$existing" --body "Back in sync: the live board now runs \`v${RUNNING}\`, matching the newest release \`v${LATEST}\`. Closing."
+          gh issue comment "$existing" --body-file "$RUNNER_TEMP/drift-close"
           gh issue close "$existing" --reason completed
-
-      - name: Note an unavailable check
-        if: steps.health.outputs.status == 'unknown'
-        run: echo "::notice::deploy_drift is 'unknown' — the board could not reach GitHub. Not an outage; not a drift."
