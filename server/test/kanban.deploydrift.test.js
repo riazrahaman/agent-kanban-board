@@ -22,7 +22,7 @@ import {
 } from '../deployDrift.js';
 import { compareSemver, parseSemver, pickHighestTag } from '../semver.js';
 import { APP_VERSION } from '../version.js';
-import { runStep, driftSteps, hasTool } from './support/workflowStep.js';
+import { runStep, driftSteps, hasTool, evalIf } from './support/workflowStep.js';
 
 // §2.10 (v3.9.5) — deploy-drift monitor.
 //
@@ -539,21 +539,6 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
     }
   }
 
-  it('behind_within_grace is in_sync on the API but does NOT close the issue', async () => {
-    const decision = evaluateDrift({ running: APP_VERSION, latestTag: NEWER, now: 1000, graceMs: GRACE });
-    assert.deepEqual([decision.status, decision.reason], ['in_sync', 'behind_within_grace'],
-      'why status alone is unsafe: in_sync while BEHIND');
-
-    const body = await healthAfterCheck({ release: NEWER, graceMs: 60 * 60 * 1000 });
-    assert.equal(JSON.parse(body).deploy_drift.reason, 'behind_within_grace');
-    const res = runStep('health', { FAKE_HEALTH_BODY: body });
-    assert.equal(res.status, 0, res.stderr);
-    assert.equal(res.outputs.status, 'in_sync');
-    assert.equal(res.outputs.reason, 'behind_within_grace', 'reason is a step output');
-    assert.equal(res.env.DRIFT_ACTION, undefined, 'no close requested');
-    assert.equal(res.files['drift-close'], undefined);
-  });
-
   // The safety net also requires live >= server/package.json at the tip of
   // main (fake `gh` serves FAKE_PKG_VERSION there) and a green push CI run on
   // main for that tip (fake `gh run list` serves FAKE_CI_RUNS).
@@ -562,6 +547,32 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
     FAKE_PKG_VERSION: version,
     FAKE_CI_RUNS: JSON.stringify([{ headSha: 'c'.repeat(40), conclusion: 'success' }]),
   });
+  const closeStep = () => driftSteps().find((s) => s.name === 'Close the drift issue when back in sync');
+
+  it('behind_within_grace is in_sync on the API but does NOT close the issue', async () => {
+    const decision = evaluateDrift({ running: APP_VERSION, latestTag: NEWER, now: 1000, graceMs: GRACE });
+    assert.deepEqual([decision.status, decision.reason], ['in_sync', 'behind_within_grace'],
+      'why status alone is unsafe: in_sync while BEHIND');
+
+    const body = await healthAfterCheck({ release: NEWER, graceMs: 60 * 60 * 1000 });
+    assert.equal(JSON.parse(body).deploy_drift.reason, 'behind_within_grace');
+    // Every OTHER close gate passes (main's tip is readable, its version is the
+    // live one, and its push CI run is green), so the reason guard is the ONLY
+    // thing keeping the issue open. Without these fakes the step stopped early
+    // at "could not read server/package.json" and the test passed for the
+    // wrong reason (tester mutation M1a: `case match|running_ahead` -> `*)`).
+    const res = runStep('health', { ...onMain(APP_VERSION), FAKE_HEALTH_BODY: body });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.outputs.status, 'in_sync');
+    assert.equal(res.outputs.reason, 'behind_within_grace', 'reason is a step output');
+    assert.match(res.stdout, /::notice::deploy_drift is in_sync but reason is 'behind_within_grace'/,
+      'the reason guard, not an earlier gate, is what declined to close');
+    assert.doesNotMatch(res.stdout, /could not read server\/package\.json/);
+    assert.equal(res.env.DRIFT_ACTION, undefined, 'no close requested');
+    assert.equal(res.env.DRIFT_REASON, undefined);
+    assert.equal(res.files['drift-close'], undefined);
+    assert.equal(evalIf(closeStep().if, { env: res.env }), false, 'the close step does not run');
+  });
 
   it('match closes the issue', async () => {
     const body = await healthAfterCheck({ release: APP_VERSION, graceMs: GRACE });
@@ -569,6 +580,7 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
     assert.equal(res.outputs.reason, 'match');
     assert.equal(res.env.DRIFT_ACTION, 'close');
     assert.equal(res.env.DRIFT_REASON, 'match');
+    assert.equal(evalIf(closeStep().if, { env: res.env }), true, 'the close step runs');
   });
 
   it('running_ahead closes the issue', async () => {
@@ -577,6 +589,7 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
     assert.equal(res.outputs.reason, 'running_ahead');
     assert.equal(res.env.DRIFT_ACTION, 'close');
     assert.equal(res.env.DRIFT_REASON, 'running_ahead');
+    assert.equal(evalIf(closeStep().if, { env: res.env }), true, 'the close step runs');
   });
 
   it('match does NOT close while main ships a newer, untagged version (red release commit)', async () => {
@@ -606,6 +619,36 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
     for (const step of driftSteps()) {
       assert.doesNotMatch(step.if || '', /in_sync/, `step '${step.name}' must not key on in_sync`);
     }
+  });
+
+  // Behavioural, not a regex over the text: EVALUATE the close step's `if:`
+  // (support/workflowStep.js evalIf, the Actions expression subset) against the
+  // env a step could leave behind. This is the second layer that keeps a
+  // behind_within_grace close request from ever reaching `gh issue close`.
+  it('the close step if: runs only for DRIFT_ACTION=close with reason match or running_ahead', () => {
+    const guard = closeStep().if;
+    const runs = (env) => evalIf(guard, { env });
+    assert.equal(runs({ DRIFT_ACTION: 'close', DRIFT_REASON: 'match' }), true);
+    assert.equal(runs({ DRIFT_ACTION: 'close', DRIFT_REASON: 'running_ahead' }), true);
+    for (const reason of ['behind_within_grace', 'behind', 'unknown', 'not_checked', '']) {
+      assert.equal(runs({ DRIFT_ACTION: 'close', DRIFT_REASON: reason }), false,
+        `a close request with reason '${reason}' must not run the close step`);
+    }
+    assert.equal(runs({ DRIFT_ACTION: 'close' }), false, 'no reason at all: no close');
+    assert.equal(runs({ DRIFT_ACTION: 'open', DRIFT_REASON: 'match' }), false);
+    assert.equal(runs({}), false);
+  });
+
+  it('evalIf follows Actions semantics for the subset it accepts, and rejects the rest', () => {
+    assert.equal(evalIf("env.A == 'x' && (env.B == 'y' || env.B == 'z')", { env: { A: 'x', B: 'z' } }), true);
+    assert.equal(evalIf("env.A == 'x' && (env.B == 'y' || env.B == 'z')", { env: { A: 'x', B: 'q' } }), false);
+    assert.equal(evalIf("env.A == 'X'", { env: { A: 'x' } }), true, 'string == is case-insensitive');
+    assert.equal(evalIf("env.MISSING == ''", { env: {} }), true, 'a missing value reads as empty');
+    assert.equal(evalIf("!(env.A != 'x')", { env: { A: 'x' } }), true);
+    assert.equal(evalIf("steps.trigger.outputs.mode == 'safety_net'",
+      { steps: { trigger: { outputs: { mode: 'safety_net' } } } }), true);
+    assert.throws(() => evalIf("success() && env.A == 'x'", { env: { A: 'x' } }), /not supported/);
+    assert.throws(() => evalIf('env.A == 1', { env: { A: '1' } }), /unsupported syntax/);
   });
 });
 

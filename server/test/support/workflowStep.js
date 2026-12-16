@@ -146,6 +146,89 @@ export function runStep(id, env = {}) {
   };
 }
 
+/**
+ * Evaluate a step's `if:` expression the way the Actions runner would, for the
+ * subset this workflow uses: `ctx.path.to.value`, single-quoted string
+ * literals, `==` / `!=`, `!`, `&&`, `||` and parentheses. A missing context
+ * value reads as '' (Actions coerces null and '' alike in `==`), and string
+ * comparison is case-insensitive, as in Actions. Anything else (a function
+ * call such as `success()`, a number, `${{ }}`) THROWS, so a future `if:`
+ * outside this subset fails the test loudly instead of being misread.
+ */
+export function evalIf(expr, ctx = {}) {
+  const tokens = [];
+  const re = /\s*(?:(\|\||&&|==|!=|!|\(|\))|'((?:[^']|'')*)'|([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*))/y;
+  let i = 0;
+  const src = String(expr).trim();
+  while (i < src.length) {
+    re.lastIndex = i;
+    const m = re.exec(src);
+    if (!m) throw new Error(`evalIf: unsupported syntax at '${src.slice(i)}' in: ${src}`);
+    if (m[1]) tokens.push({ op: m[1] });
+    else if (m[2] !== undefined) tokens.push({ str: m[2].replace(/''/g, "'") });
+    else tokens.push({ path: m[3] });
+    i = re.lastIndex;
+    while (i < src.length && /\s/.test(src[i])) i += 1;
+  }
+  let p = 0;
+  const peek = () => tokens[p];
+  const take = (op) => {
+    if (peek()?.op !== op) throw new Error(`evalIf: expected '${op}' in: ${src}`);
+    p += 1;
+  };
+  const lookup = (path) => {
+    let v = ctx;
+    for (const key of path.split('.')) v = v == null ? undefined : v[key];
+    return v == null ? '' : String(v);
+  };
+  const truthy = (v) => v !== '' && v !== false;
+  function primary() {
+    const t = peek();
+    if (!t) throw new Error(`evalIf: unexpected end of: ${src}`);
+    if (t.op === '(') {
+      p += 1;
+      const v = or();
+      take(')');
+      return v;
+    }
+    if (t.op === '!') {
+      p += 1;
+      return !truthy(primary());
+    }
+    if (t.str !== undefined) { p += 1; return t.str; }
+    if (t.path) {
+      if (tokens[p + 1]?.op === '(') throw new Error(`evalIf: function '${t.path}()' is not supported`);
+      p += 1;
+      return lookup(t.path);
+    }
+    throw new Error(`evalIf: unexpected '${t.op}' in: ${src}`);
+  }
+  function cmp() {
+    const left = primary();
+    const t = peek();
+    if (t?.op === '==' || t?.op === '!=') {
+      p += 1;
+      const right = primary();
+      const eq = String(left).toLowerCase() === String(right).toLowerCase();
+      return t.op === '==' ? eq : !eq;
+    }
+    return left;
+  }
+  function and() {
+    let v = cmp();
+    while (peek()?.op === '&&') { p += 1; const r = cmp(); v = truthy(v) && truthy(r); }
+    return v;
+  }
+  function or() {
+    let v = and();
+    while (peek()?.op === '||') { p += 1; const r = and(); v = truthy(v) || truthy(r); }
+    return v;
+  }
+  const result = or();
+  if (p !== tokens.length) throw new Error(`evalIf: trailing tokens in: ${src}`);
+  return truthy(result);
+}
+
 /** `bash -n` a script; returns null when it parses, else bash's message. */
 export function bashSyntaxError(script) {
   try {
