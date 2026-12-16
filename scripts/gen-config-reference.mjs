@@ -32,7 +32,7 @@ const DESCRIPTIONS = {
   'KANBAN_DATA_DIR': 'Directory for named-project JSON data and archives',
   'KANBAN_DATA_FILE': 'Path to the default-project tasks file',
   'KANBAN_DEFAULT_PROJECT': 'Project id used when none is supplied (default "default")',
-  'KANBAN_DEPLOY_DRIFT_INTERVAL_MS': 'Deploy-drift check interval in ms (default 1800000 = 30 min; <= 0 disables the monitor)',
+  'KANBAN_DEPLOY_DRIFT_INTERVAL_MS': 'Deploy-drift check interval in ms (default 7200000 = 2 h, the slow safety net behind the event-driven workflow; <= 0 disables the monitor)',
   'KANBAN_DEPLOY_DRIFT_GRACE_MS': 'How long a version mismatch must persist before it is reported as drift (default 2700000 = 45 min)',
   'KANBAN_DEPLOY_DRIFT_API_URL': '(optional) Release feed the drift monitor reads (default https://api.github.com/repos/riazrahaman/agent-kanban-board/releases/latest)',
   'KANBAN_DEPLOY_DRIFT_TAGS_API_URL': '(optional) Tag list used when the release feed is missing or older than the newest tag; defaults to the tags endpoint of the same repository (/releases/latest -> /tags?per_page=100)',
