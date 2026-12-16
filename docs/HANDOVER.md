@@ -32,6 +32,7 @@ driving the board over plain HTTP; humans watch.
 | `docs/` | Operator/maintainer docs (`CONFIGURATION.md` is generated), ADRs under `docs/decisions/`, presentation assets. |
 | `skills/kanban/` | The bundled opencode **orchestrator skill** (`SKILL.md` + `README.md`) that drives the board claim-first. |
 | `.github/workflows/ci.yml` | CI: Node 20 + 22 matrix, version-bump guard, `make sec`, server/client tests, client build, layout guards. |
+| `.github/workflows/deploy-drift.yml` | Deploy-drift issue (`ops`, title `Deploy drift: ...`). Event-driven since v3.23.0: runs when CI on `main` completes (red CI = deploy skipped, issue opened at once; green CI = one non-blocking version check that may close it), plus a daily 05:17 UTC safety net and manual dispatch. No polling. |
 | `railway.json` | Railway deploy config (build command, `node server/server.js` start, healthcheck, restart policy). |
 | `render.yaml` | Legacy/secondary Render blueprint (kept; not the active host). |
 | `CHANGELOG.md` | Per-release history; the version discipline is enforced by tests + CI. |
@@ -451,6 +452,17 @@ PORT=4000 HOST=127.0.0.1 npm --prefix server start
   (verified via the Railway API). Environment: `production`.
 - **Push to `main` auto-redeploys.** CI (`.github/workflows/ci.yml`) runs on
   `push`/`pull_request` to `main`; Railway deploys the `main` build.
+- **A red CI on `main` SKIPS the deploy** (`checkSuites: true`) and the old
+  build keeps serving a healthy `/api/health`. Two things catch that: the
+  in-app monitor (`server/deployDrift.js`; `deploy_drift` in `/api/health`,
+  checked at boot, then every 2 h plus one recheck just after the 45 min grace
+  boundary, Telegram on transitions) and `.github/workflows/deploy-drift.yml`,
+  which since v3.23.0 runs when CI on `main` completes instead of polling on a
+  cron: a CI failure opens or updates the single `Deploy drift:` issue at once,
+  a CI success makes one non-blocking check and closes it only if the live
+  version is already >= `server/package.json` at that commit, and a daily
+  safety-net run closes it only on `reason` `match`/`running_ahead` with live
+  >= `main`'s version and `main`'s tip CI green.
 - **`railway.json`**: builder `RAILPACK`; build
   `npm ci --prefix client && npm run build --prefix client && npm ci --prefix server`;
   start **`node server/server.js`**; healthcheck `/api/health` (120 s);
