@@ -847,7 +847,7 @@ SIGTERM
     eli5:
       'Everything that changes how the board behaves is an environment variable. Set none and you get a safe, local, single-token board.',
     underTheHood:
-      'The server reads its configuration from the environment at call time, so tests and redeploys can change behaviour without a code change. Secrets are server-only — they are never inlined into the client bundle (the client stores its one write token in localStorage rather than a build-time env var). A feature whose prerequisite secrets are unset stays off: Ask-the-Board, reclaim alerts and bug reports are all fail-closed by default. This deployment also checks every 30 minutes whether the version it is running is the newest published version, reports `in_sync`, `drift` or `unknown` under `deploy_drift` in `/api/health`, and raises one GitHub issue plus a Telegram message when the live build is behind a release. The comparison is semver and one-directional: a build ahead of the newest release is in sync, and a release feed that lags the tag list falls back to the tags endpoint.',
+      'The server reads its configuration from the environment at call time, so tests and redeploys can change behaviour without a code change. Secrets are server-only — they are never inlined into the client bundle (the client stores its one write token in localStorage rather than a build-time env var). A feature whose prerequisite secrets are unset stays off: Ask-the-Board, reclaim alerts and bug reports are all fail-closed by default. This deployment also checks whether the version it is running is the newest published version (once after boot, then every 2 hours, with one extra recheck just after the 45-minute grace window), reports `in_sync`, `drift` or `unknown` under `deploy_drift` in `/api/health`, and sends a Telegram message when the live build falls behind a release. GitHub does not poll for this: a workflow runs when CI on main completes, opens one deploy-drift issue the moment a red CI means the deploy was skipped, and closes it once the live board has caught up; a daily run is the safety net. The comparison is semver and one-directional: a build ahead of the newest release is in sync, and a release feed that lags the tag list falls back to the tags endpoint.',
     snippet: {
       label: 'docs/CONFIGURATION.md is generated',
       code: `# regenerate the reference table from the code
@@ -936,7 +936,7 @@ export const ENV_VARS: EnvVar[] = [
   { name: 'KANBAN_ASK_MAX_PROMPT_TOKENS', purpose: 'System-prompt token budget for a hosted provider (default 24000); a local Ollama gets no budget at all.' },
   { name: 'KANBAN_ASK_MAX_OUTPUT_TOKENS', purpose: 'Max completion tokens for one Ask-the-Board answer (default 1500).' },
   { name: 'KANBAN_ASK_INCLUDE_LOGS', purpose: 'Card text sent to the model: "redacted" (default — credential-shaped values become [redacted]) or "raw".' },
-  { name: 'KANBAN_DEPLOY_DRIFT_INTERVAL_MS', purpose: 'Deploy-drift check interval (default 1800000 = 30 min; <= 0 disables). KANBAN_DEPLOY_DRIFT_GRACE_MS (default 2700000 = 45 min) is how long a version mismatch must hold before it is called drift.' },
+  { name: 'KANBAN_DEPLOY_DRIFT_INTERVAL_MS', purpose: 'Deploy-drift check interval (default 7200000 = 2 h, plus one recheck just after the grace boundary; <= 0 disables). KANBAN_DEPLOY_DRIFT_GRACE_MS (default 2700000 = 45 min) is how long a version mismatch must hold before it is called drift.' },
 ]
 
 // ---------------------------------------------------------------------------
