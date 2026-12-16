@@ -13,6 +13,12 @@ import {
   DEFAULT_API_URL,
   DEFAULT_GRACE_MS,
   DEFAULT_TAGS_API_URL,
+  DEFAULT_INTERVAL_MS,
+  GRACE_RECHECK_SLACK_MS,
+  graceRecheckDelayMs,
+  startDeployDrift,
+  stopDeployDrift,
+  isDeployDriftRunning,
 } from '../deployDrift.js';
 import { compareSemver, parseSemver, pickHighestTag } from '../semver.js';
 import { APP_VERSION } from '../version.js';
@@ -580,5 +586,77 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
     for (const step of driftSteps()) {
       assert.doesNotMatch(step.if || '', /in_sync/, `step '${step.name}' must not key on in_sync`);
     }
+  });
+});
+
+// v3.23.0 (card drift-interval-2h) - the in-app check is the SLOW safety net
+// now that the workflow is event-driven: default interval 2 h (was 30 min),
+// still a boot check, still <= 0 to disable, plus one targeted recheck at the
+// grace boundary so a mismatch is not left waiting for the next 2 h tick.
+describe('deploy-drift: 2 h default interval and the grace-boundary recheck', () => {
+  function withIntervalEnv(value, fn) {
+    const saved = process.env.KANBAN_DEPLOY_DRIFT_INTERVAL_MS;
+    try {
+      if (value === undefined) delete process.env.KANBAN_DEPLOY_DRIFT_INTERVAL_MS;
+      else process.env.KANBAN_DEPLOY_DRIFT_INTERVAL_MS = value;
+      return fn();
+    } finally {
+      if (saved === undefined) delete process.env.KANBAN_DEPLOY_DRIFT_INTERVAL_MS;
+      else process.env.KANBAN_DEPLOY_DRIFT_INTERVAL_MS = saved;
+    }
+  }
+
+  it('defaults to 7200000 ms (2 h) and keeps the env override', () => {
+    assert.equal(DEFAULT_INTERVAL_MS, 7200000);
+    withIntervalEnv(undefined, () => assert.equal(deployDriftConfig().intervalMs, 7200000));
+    withIntervalEnv('', () => assert.equal(deployDriftConfig().intervalMs, 7200000));
+    withIntervalEnv('600000', () => assert.equal(deployDriftConfig().intervalMs, 600000));
+    assert.equal(DEFAULT_GRACE_MS, 2700000, 'grace window unchanged (45 min)');
+  });
+
+  it('<= 0 still disables the monitor; a positive interval still starts it (boot check + interval)', () => {
+    withIntervalEnv('0', () => {
+      assert.equal(startDeployDrift({ fetchImpl: async () => ({ ok: false, status: 500 }) }), null);
+      assert.equal(isDeployDriftRunning(), false);
+    });
+    withIntervalEnv(undefined, () => {
+      try {
+        assert.ok(startDeployDrift({ fetchImpl: async () => ({ ok: false, status: 500 }) }));
+        assert.equal(isDeployDriftRunning(), true);
+      } finally {
+        assert.equal(stopDeployDrift(), true, 'boot timer and interval are both cleared');
+        assert.equal(isDeployDriftRunning(), false);
+      }
+    });
+  });
+
+  it('a mismatch inside the grace window gets ONE recheck just after the boundary', () => {
+    const now = Date.parse('2026-12-16T12:00:00Z');
+    const snap = { reason: 'behind_within_grace', drift_since: new Date(now - 600000).toISOString() };
+    assert.equal(
+      graceRecheckDelayMs(snap, { now, graceMs: DEFAULT_GRACE_MS, intervalMs: DEFAULT_INTERVAL_MS }),
+      DEFAULT_GRACE_MS - 600000 + GRACE_RECHECK_SLACK_MS,
+    );
+    const past = { ...snap, drift_since: new Date(now - 2 * DEFAULT_GRACE_MS).toISOString() };
+    assert.equal(graceRecheckDelayMs(past, { now, graceMs: DEFAULT_GRACE_MS }), GRACE_RECHECK_SLACK_MS);
+  });
+
+  it('no recheck for any other verdict, a bad timestamp, or when the regular tick comes first', () => {
+    const now = Date.parse('2026-12-16T12:00:00Z');
+    for (const reason of ['match', 'running_ahead', 'behind', 'check_failed', 'not_checked']) {
+      assert.equal(
+        graceRecheckDelayMs({ reason, drift_since: new Date(now).toISOString() }, { now, graceMs: 1000 }),
+        null,
+        reason,
+      );
+    }
+    assert.equal(graceRecheckDelayMs({ reason: 'behind_within_grace', drift_since: null }, { now, graceMs: 1000 }), null);
+    assert.equal(graceRecheckDelayMs(null, { now, graceMs: 1000 }), null);
+    const snap = { reason: 'behind_within_grace', drift_since: new Date(now).toISOString() };
+    assert.equal(
+      graceRecheckDelayMs(snap, { now, graceMs: DEFAULT_GRACE_MS, intervalMs: 600000 }),
+      null,
+      'a 10 min interval reaches the boundary on its own',
+    );
   });
 });
