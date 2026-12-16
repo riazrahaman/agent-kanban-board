@@ -936,7 +936,7 @@ export const ENV_VARS: EnvVar[] = [
   { name: 'KANBAN_ASK_MAX_PROMPT_TOKENS', purpose: 'System-prompt token budget for a hosted provider (default 24000); a local Ollama gets no budget at all.' },
   { name: 'KANBAN_ASK_MAX_OUTPUT_TOKENS', purpose: 'Max completion tokens for one Ask-the-Board answer (default 1500).' },
   { name: 'KANBAN_ASK_INCLUDE_LOGS', purpose: 'Card text sent to the model: "redacted" (default — credential-shaped values become [redacted]) or "raw".' },
-  { name: 'KANBAN_DEPLOY_DRIFT_INTERVAL_MS', purpose: 'Deploy-drift check interval (default 7200000 = 2 h, plus one recheck just after the grace boundary; <= 0 disables). KANBAN_DEPLOY_DRIFT_GRACE_MS (default 2700000 = 45 min) is how long a version mismatch must hold before it is called drift.' },
+  { name: 'KANBAN_DEPLOY_DRIFT_INTERVAL_MS', purpose: 'Deploy-drift check interval (default 7200000 = 2 h, plus one recheck of a pending mismatch just after the grace boundary; <= 0 disables). KANBAN_DEPLOY_DRIFT_GRACE_MS (default 2700000 = 45 min) is how long a version mismatch must hold before it is called drift.' },
 ]
 
 // ---------------------------------------------------------------------------
