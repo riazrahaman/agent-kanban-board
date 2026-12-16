@@ -10,9 +10,10 @@
  *
  * Design constraints, all deliberate:
  *   - OFF is impossible; DISABLING is possible. One check runs shortly after
- *     boot, then every KANBAN_DEPLOY_DRIFT_INTERVAL_MS (default 30 min; ≤ 0
- *     disables the monitor entirely, in which case `status` stays `unknown`
- *     with a null `checked_at` and the client chip stays hidden).
+ *     boot, then every KANBAN_DEPLOY_DRIFT_INTERVAL_MS (default 2 h since
+ *     v3.23.0, was 30 min; ≤ 0 disables the monitor entirely, in which case
+ *     `status` stays `unknown` with a null `checked_at` and the client chip
+ *     stays hidden).
  *   - NEVER throws. Any fetch/parse failure is `unknown` — GitHub being
  *     unreachable says nothing about this deployment's health.
  *   - NO new secret and no GitHub token. `releases/latest` and `tags` are
@@ -39,6 +40,13 @@
  *     against the highest semver tag there. `source` records which feed won so
  *     an operator can tell a release-based verdict from a tags-based one.
  *
+ * v3.23.0 - SLOW SAFETY NET. The primary detector is now the event-driven
+ * `.github/workflows/deploy-drift.yml` (runs when CI on main completes), so the
+ * in-app poll drops from 30 min to 2 h. So that the longer interval does not
+ * delay a verdict, a check that sees a mismatch still inside the grace window
+ * (`behind_within_grace`) schedules ONE extra check just after the grace
+ * boundary (`graceRecheckDelayMs`), instead of waiting for the next 2 h tick.
+ *
  * Everything the monitor decides is in the pure `evaluateDrift()` helper, which
  * takes an explicit clock — the tests drive it without network or timers.
  */
@@ -53,7 +61,7 @@ export const DEFAULT_API_URL =
 // (see the header). Public read; no credential.
 export const DEFAULT_TAGS_API_URL =
   'https://api.github.com/repos/riazrahaman/agent-kanban-board/tags?per_page=100';
-export const DEFAULT_INTERVAL_MS = 1800000; // 30 min
+export const DEFAULT_INTERVAL_MS = 7200000; // 2 h (v3.23.0; was 30 min)
 export const DEFAULT_GRACE_MS = 2700000; // 45 min
 export const DEFAULT_BOARD_URL = 'https://agent-kanban.riazrahaman.com';
 const FETCH_TIMEOUT_MS = 8000;
@@ -61,6 +69,9 @@ const SEND_TIMEOUT_MS = 5000;
 // "Once shortly after boot": late enough that the deploy's own healthcheck has
 // settled, early enough to be in the first log scroll.
 const BOOT_CHECK_DELAY_MS = 5000;
+// The grace-boundary recheck fires this long AFTER the boundary, so the
+// mismatch has unambiguously outlived the grace window when it is re-read.
+export const GRACE_RECHECK_SLACK_MS = 60000;
 
 // ============================================================================
 // Config — read at call time, matching the reaper/backup/notifier convention.
@@ -215,6 +226,7 @@ function emptyState() {
 let state = emptyState();
 let checkTimer = null;
 let bootTimer = null;
+let recheckTimer = null;
 let inFlight = false;
 let lastLoggedFailure = null; // one log line per distinct failure, not per tick
 let lastDecisionStatus = null; // transition memory: last of drift|in_sync (never 'unknown')
@@ -518,7 +530,7 @@ export async function runDeployDriftCheck({
       checked_at: checkedAt,
     };
     const line = `[kanban deploy-drift] check failed: ${err && err.message}`;
-    // One line per distinct failure; a 30-minute tick would otherwise spam a
+    // One line per distinct failure; a periodic tick would otherwise spam a
     // week of identical DNS errors into the log.
     if (line !== lastLoggedFailure) {
       console.error(line);
@@ -559,6 +571,31 @@ export async function runDeployDriftCheck({
   return deployDriftStatus();
 }
 
+/**
+ * When should a check that just ran be followed by ONE extra check at the grace
+ * boundary? Pure; returns milliseconds from `now`, or null for "no recheck".
+ *
+ * Only a mismatch still inside the grace window (`behind_within_grace`) needs
+ * one: it will turn into `drift` at `drift_since + graceMs`, and with a 2 h
+ * interval the next regular tick could be up to two hours after that. When the
+ * regular tick comes first anyway (`intervalMs` sooner than the boundary) no
+ * extra check is needed either.
+ *
+ * @param {object} snapshot a `deployDriftStatus()` snapshot
+ * @param {object} opts
+ * @param {number} opts.now clock, epoch ms
+ * @param {number} opts.graceMs grace window, ms
+ * @param {number} [opts.intervalMs] regular interval, ms
+ */
+export function graceRecheckDelayMs(snapshot, { now, graceMs, intervalMs = Infinity } = {}) {
+  if (!snapshot || snapshot.reason !== 'behind_within_grace') return null;
+  const since = Date.parse(snapshot.drift_since || '');
+  if (!Number.isFinite(since) || !Number.isFinite(now)) return null;
+  const delay = Math.max(0, since + Math.max(0, graceMs) - now) + GRACE_RECHECK_SLACK_MS;
+  if (Number.isFinite(intervalMs) && intervalMs > 0 && delay >= intervalMs) return null;
+  return delay;
+}
+
 // ============================================================================
 // Lifecycle — mirrors startReaper/startBackup in store.js
 // ============================================================================
@@ -571,7 +608,7 @@ export async function runDeployDriftCheck({
  */
 export function startDeployDrift({ fetchImpl = globalThis.fetch } = {}) {
   if (checkTimer) return checkTimer;
-  const { intervalMs } = deployDriftConfig();
+  const { intervalMs, graceMs } = deployDriftConfig();
   if (!(intervalMs > 0)) {
     console.log('[kanban deploy-drift] disabled (KANBAN_DEPLOY_DRIFT_INTERVAL_MS <= 0)');
     return null;
@@ -588,7 +625,21 @@ export function startDeployDrift({ fetchImpl = globalThis.fetch } = {}) {
       })
       .finally(() => {
         inFlight = false;
+        scheduleGraceRecheck();
       });
+  };
+
+  // At most ONE pending grace-boundary recheck; it re-enters `tick`, so the
+  // in-flight guard and the never-throw contract apply to it unchanged.
+  const scheduleGraceRecheck = () => {
+    if (recheckTimer || !checkTimer) return;
+    const delay = graceRecheckDelayMs(state, { now: Date.now(), graceMs, intervalMs });
+    if (delay === null) return;
+    recheckTimer = setTimeout(() => {
+      recheckTimer = null;
+      tick();
+    }, delay);
+    if (typeof recheckTimer.unref === 'function') recheckTimer.unref();
   };
 
   bootTimer = setTimeout(tick, BOOT_CHECK_DELAY_MS);
@@ -607,6 +658,11 @@ export function stopDeployDrift() {
   if (bootTimer) {
     clearTimeout(bootTimer);
     bootTimer = null;
+    stopped = true;
+  }
+  if (recheckTimer) {
+    clearTimeout(recheckTimer);
+    recheckTimer = null;
     stopped = true;
   }
   if (checkTimer) {

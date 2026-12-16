@@ -6,7 +6,7 @@ UI header is read live from `server/package.json` via `GET /api/health`, so a
 version bump here is what the running board reports.
 
 Release boundaries are also tagged in git (`v0.1.0`, `v1.0.0`, `v2.0.0`,
-`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`) — see `git tag -n`.
+`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`) — see `git tag -n`.
 
 **Versioning policy.** Every user-visible change bumps `server/package.json`
 (the UI reads it live), with the same number mirrored into the root
@@ -15,6 +15,39 @@ compatible fixes and polish bump the **patch** version; breaking changes bump
 the **major** version. Each release gets a `## [x.y.z] — YYYY-MM-DD` section
 here **and** an annotated git tag. Do not let work accumulate under
 `## [Unreleased]` across a shipped change.
+
+## [3.23.0] - 2026-12-16
+
+### Changed
+
+- The deploy-drift workflow (`.github/workflows/deploy-drift.yml`) is now event-driven. It runs when CI on `main` completes (`workflow_run`), instead of polling a cached verdict on a `*/30` cron. A failed CI run means the deploy for that commit is certainly skipped, so the workflow opens (or updates) the drift issue immediately, with no grace window. A successful CI run gets ONE immediate, non-blocking, close-only check: if the live `/api/health` `.version` is at least the `server/package.json` version of the commit, an open drift issue is closed; anything else (behind, unreachable, unreadable) does nothing. That branch never polls for the deploy: Railway (`checkSuites: true`) holds a deployment until every check suite on the commit has finished, and this run's own check suite sits on that commit, so waiting here would wait on a deploy that is waiting on it. The job finishes in seconds and never fails because of deploy state. A run whose commit is no longer the tip of `main` stops, because the newer push has its own CI run.
+- The `*/30` schedule is replaced by a daily safety net at 05:17 UTC (48 scheduled runs a day down to 1), plus manual dispatch. The safety net reads the board's own `deploy_drift` verdict and closes an open drift issue only when all three hold: the reason is `match` or `running_ahead`, the live version is at least `server/package.json` at the tip of `main`, and the latest push CI run on `main` is for that tip commit and concluded `success`. Unreadable state leaves the issue open. Workflow permissions are `contents: read`, `issues: write` and `actions: read` (read-only, for `gh run list`).
+- Each event type has its own concurrency group, so a queued CI-failure verdict can no longer be replaced by a scheduled or manual run. Every `gh` call is capped with `timeout` and every `curl` with `--connect-timeout` / `--max-time`; `timeout-minutes` drops from 30 to 10.
+- The in-app deploy-drift check (`server/deployDrift.js`) now runs every 2 h by default instead of every 30 min (`KANBAN_DEPLOY_DRIFT_INTERVAL_MS` default `1800000` -> `7200000`), because the workflow is now the primary detector. So that the longer interval does not delay a verdict, a check that finds a pending mismatch (the build is behind a release but still inside the grace window, reason `behind_within_grace`) schedules one extra check 60 s after the grace boundary. No recheck is scheduled when the next regular tick comes first. `stopDeployDrift()` clears it.
+
+### Fixed
+
+- The drift issue could be closed during the grace window. While the live build is still behind the newest release, the in-app verdict reads `status: in_sync` with `reason: behind_within_grace`, and the workflow closed on `status == in_sync` alone, so a restarted grace timer could close the issue for a drift that never ended. The close is now gated on reason `match` or `running_ahead`; any other `in_sync` reason is a notice. The `/api/health` `deploy_drift` shape is unchanged.
+
+### Tests
+
+- New `server/test/kanban.deploydriftworkflow.test.js` runs the workflow's real step scripts against a fake `gh` and `curl` (`server/test/support/workflowStep.js`, which also evaluates the subset of the Actions expression language the workflow's `if:` conditions use). It pins the `workflow_run` trigger to CI's display name, the permissions, the per-event concurrency, the capped calls, the no-poll success branch and every close gate. `kanban.deploydrift.test.js` adds the grace-window close regression and the grace-boundary recheck scheduling (with mock timers).
+
+### Documentation
+
+- The operator manual, system design, file-by-file reference (and their `docs/with-images/` copies), `docs/HANDOVER.md`, `docs/CONFIGURATION.md`, `.env.example` and the About page describe the event-driven workflow and the 2 h in-app check. The README's release step now says that `/api/health` reads `in_sync` with reason `behind_within_grace` during the grace window, not `drift`.
+
+### Upgrade notes
+
+- Operators on Railway need no environment change: the default moved. To keep the old 30-minute in-app cadence, set `KANBAN_DEPLOY_DRIFT_INTERVAL_MS=1800000`.
+
+### Known limitations
+
+- The scheduled and manually dispatched runs also attach a check suite to `main`'s tip, and their open/update-issue step is still fatal (`set -e`) on an unexpected status or a `gh` failure. If such a run failed while a Railway deploy was waiting on check suites, Railway would skip that deploy. The window is narrow (one daily run at 05:17 UTC). Making that step non-fatal, mirroring the CI-run close step, is tracked as a follow-up card.
+
+### Quality gates
+
+- Reviewed by Opus, Fable and Codex. `npm test`, `make sec` and `scripts/check-version-bump.sh` green.
 
 ## [3.22.1] - 2026-12-11
 

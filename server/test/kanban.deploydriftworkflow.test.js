@@ -1,0 +1,353 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  loadWorkflow,
+  ciWorkflowPath,
+  workflowPath,
+  driftSteps,
+  stepById,
+  runStep,
+  bashSyntaxError,
+  hasTool,
+} from './support/workflowStep.js';
+
+// v3.23.0 - .github/workflows/deploy-drift.yml is EVENT-DRIVEN.
+//
+// Railway's `checkSuites: true` SKIPS a deploy when CI on main is red, and the
+// old build keeps serving a healthy /api/health. The workflow used to poll a
+// cached verdict every 30 minutes; it now runs when CI on main completes, with
+// a daily cron as the safety net. These tests pin that contract (triggers, the
+// name coupling to ci.yml, the failure / success / safety-net branches) and run
+// the branch scripts under bash with fake `gh` / `curl`, since actionlint is not
+// part of the toolchain.
+//
+// Railway (`checkSuites: true`) holds a deploy until EVERY check suite on the
+// commit has finished, and this workflow's own run is one of them (it attaches
+// to main's tip == head_sha). So the CI-success branch must not wait for the
+// deploy: one immediate look, close-only, never a non-zero exit.
+
+const wf = loadWorkflow();
+const SHA = 'a'.repeat(40);
+const OTHER_SHA = 'b'.repeat(40);
+const canRunScripts = hasTool('jq') && hasTool('base64');
+
+describe('deploy-drift workflow: trigger contract', () => {
+  it('runs on completion of the CI workflow on main (workflow_run)', () => {
+    const run = wf.on.workflow_run;
+    assert.ok(run, 'workflow_run trigger is present');
+    assert.deepEqual(run.workflows, ['CI']);
+    assert.deepEqual(run.types, ['completed']);
+    assert.deepEqual(run.branches, ['main']);
+  });
+
+  it('is coupled to ci.yml by NAME: ci.yml must stay `name: CI` and run on push to main', () => {
+    const ci = loadWorkflow(ciWorkflowPath);
+    assert.equal(ci.name, 'CI', 'renaming ci.yml silently disables the workflow_run trigger');
+    assert.ok(wf.on.workflow_run.workflows.includes(ci.name));
+    assert.deepEqual(ci.on.push.branches, ['main']);
+    assert.match(readFileSync(workflowPath, 'utf8'), /COUPLING:[^\n]*`name: CI` in\s*\n\s*# \.github\/workflows\/ci\.yml/, 'the coupling is documented');
+  });
+
+  it('keeps a slow daily safety-net cron and no */30 poll', () => {
+    const crons = (wf.on.schedule || []).map((s) => s.cron);
+    assert.equal(crons.length, 1, 'exactly one safety-net schedule');
+    for (const cron of crons) {
+      assert.doesNotMatch(cron, /\*\/30/, 'the 30-minute poll is gone');
+      const [minute, hour, dom, month, dow] = cron.trim().split(/\s+/);
+      assert.match(minute, /^\d+$/, 'fixed minute');
+      assert.match(hour, /^\d+$/, 'fixed hour: at most once a day');
+      assert.deepEqual([dom, month, dow], ['*', '*', '*'], 'daily');
+    }
+    assert.ok('workflow_dispatch' in wf.on, 'manual dispatch is kept');
+    assert.ok(!('push' in wf.on) && !('pull_request' in wf.on));
+  });
+
+  it('keeps least-privilege permissions, a per-event concurrency group and GITHUB_TOKEN only', () => {
+    assert.deepEqual(wf.permissions, { contents: 'read', issues: 'write', actions: 'read' });
+    assert.match(
+      wf.concurrency.group,
+      /^deploy-drift-\$\{\{ github\.event_name \}\}$/,
+      'a pending CI-failure run must not be replaced by a schedule/dispatch run',
+    );
+    assert.equal(wf.concurrency['cancel-in-progress'], false);
+    const secrets = [...readFileSync(workflowPath, 'utf8').matchAll(/secrets\.([A-Za-z0-9_]+)/g)].map(
+      (m) => m[1],
+    );
+    assert.ok(secrets.length > 0);
+    assert.deepEqual([...new Set(secrets)], ['GITHUB_TOKEN'], 'no new secret');
+    assert.equal(wf.jobs.check.env.DRIFT_LABEL, 'ops');
+    const limit = wf.jobs.check['timeout-minutes'];
+    assert.ok(limit >= 5 && limit <= 15, `no step waits for a deploy, so a short bound (got ${limit})`);
+  });
+
+  it('caps every gh call with timeout and every curl with --max-time', () => {
+    for (const step of driftSteps()) {
+      for (const line of step.run.split('\n')) {
+        const code = line.replace(/#.*$/, '');
+        if (/(^|[\s(|])gh\s/.test(code)) {
+          assert.match(code, /timeout "\$GH_TIMEOUT_S" gh\s/, `uncapped gh in '${step.name}': ${line.trim()}`);
+        }
+        if (/(^|[\s(|])curl\s/.test(code)) {
+          assert.match(code, /--max-time \d+/, `uncapped curl in '${step.name}': ${line.trim()}`);
+          assert.match(code, /--connect-timeout \d+/, `curl without connect timeout in '${step.name}'`);
+        }
+      }
+    }
+    assert.ok(Number(wf.jobs.check.env.GH_TIMEOUT_S) > 0);
+  });
+
+  it('the CI-success step never polls, sleeps or files a "slow deploy" issue', () => {
+    const run = stepById('deploy').run;
+    assert.doesNotMatch(run, /\bsleep\b/);
+    assert.doesNotMatch(run, /\bwhile\b|\buntil\b|\bfor attempt\b/);
+    assert.doesNotMatch(run, /POLL_/);
+    assert.doesNotMatch(run, /drift-title|DRIFT_ACTION=open/, 'success never opens an issue');
+    assert.doesNotMatch(run, /exit 1/, 'never red because of deploy state');
+    assert.doesNotMatch(readFileSync(workflowPath, 'utf8'), /POLL_ATTEMPTS|deploy slow or failed/);
+  });
+
+  it('the close step is non-fatal (it runs inside the check suite Railway waits on)', () => {
+    const close = driftSteps().find((s) => (s.if || '').includes("env.DRIFT_ACTION == 'close'"));
+    assert.doesNotMatch(close.run, /set -e/);
+    assert.match(close.run, /exit 0\s*$/);
+  });
+
+  it('has the failure, success and safety-net branches plus one open and one close step', () => {
+    const ifs = driftSteps().map((s) => s.if || '');
+    assert.equal(stepById('cifail').if, "steps.trigger.outputs.mode == 'ci_failure'");
+    assert.equal(stepById('deploy').if, "steps.trigger.outputs.mode == 'ci_success'");
+    assert.equal(stepById('health').if, "steps.trigger.outputs.mode == 'safety_net'");
+    assert.equal(ifs.filter((c) => c.includes("env.DRIFT_ACTION == 'open'")).length, 1);
+    assert.equal(ifs.filter((c) => c.includes("env.DRIFT_ACTION == 'close'")).length, 1);
+  });
+
+  it('never interpolates ${{ }} inside a script, and every script parses under bash -n', () => {
+    for (const step of driftSteps()) {
+      assert.ok(!step.run.includes('${{'), `step '${step.name}' must read event data from env`);
+      assert.equal(bashSyntaxError(step.run), null, `step '${step.name}' has a bash syntax error`);
+    }
+  });
+});
+
+describe('deploy-drift workflow: classify the trigger', { skip: !canRunScripts && 'needs jq' }, () => {
+  const ev = (over = {}) => ({
+    EVENT_NAME: 'workflow_run',
+    CI_EVENT: 'push',
+    CI_CONCLUSION: 'success',
+    HEAD_SHA: SHA,
+    FAKE_MAIN_SHA: SHA,
+    ...over,
+  });
+
+  it('schedule and dispatch take the safety-net path', () => {
+    for (const name of ['schedule', 'workflow_dispatch']) {
+      assert.equal(runStep('trigger', { EVENT_NAME: name }).outputs.mode, 'safety_net');
+    }
+  });
+
+  it('a green CI push on the main tip -> ci_success; red -> ci_failure', () => {
+    assert.equal(runStep('trigger', ev()).outputs.mode, 'ci_success');
+    assert.equal(runStep('trigger', ev({ CI_CONCLUSION: 'failure' })).outputs.mode, 'ci_failure');
+    assert.equal(runStep('trigger', ev({ CI_CONCLUSION: 'timed_out' })).outputs.mode, 'ci_failure');
+  });
+
+  it('a superseded commit, a pull_request run or a cancelled run gives no verdict', () => {
+    assert.equal(runStep('trigger', ev({ FAKE_MAIN_SHA: OTHER_SHA })).outputs.mode, 'skip');
+    assert.equal(runStep('trigger', ev({ CI_EVENT: 'pull_request' })).outputs.mode, 'skip');
+    assert.equal(runStep('trigger', ev({ CI_CONCLUSION: 'cancelled' })).outputs.mode, 'skip');
+  });
+});
+
+describe('deploy-drift workflow: CI failed on main', { skip: !canRunScripts && 'needs jq' }, () => {
+  it('opens the drift issue immediately, naming the commit and the CI run', () => {
+    const res = runStep('cifail', {
+      HEAD_SHA: SHA,
+      CI_CONCLUSION: 'failure',
+      CI_RUN_URL: 'https://github.com/owner/repo/actions/runs/1',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.env.DRIFT_ACTION, 'open');
+    assert.match(res.files['drift-title'], /^Deploy drift: /, 'single-issue lookup keys on this prefix');
+    assert.ok(res.files['drift-body'].includes(SHA));
+    assert.ok(res.files['drift-body'].includes('https://github.com/owner/repo/actions/runs/1'));
+    assert.equal(res.log, '', 'no grace window and no network read');
+  });
+});
+
+describe('deploy-drift workflow: CI passed on main', { skip: !canRunScripts && 'needs jq' }, () => {
+  const ev = (over = {}) => ({
+    HEAD_SHA: SHA,
+    FAKE_MAIN_SHA: SHA,
+    FAKE_PKG_VERSION: '3.23.0',
+    CI_CONCLUSION: 'success',
+    CI_RUN_URL: 'https://github.com/owner/repo/actions/runs/2',
+    ...over,
+  });
+  const health = (version) => JSON.stringify({ ok: true, version });
+  const curls = (res) => (res.log.match(/^curl /gm) || []).length;
+
+  it('closes when the live version matches the version at head_sha (one look)', () => {
+    const res = runStep('deploy', ev({ FAKE_HEALTH_BODY: health('3.23.0') }));
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.outputs.outcome, 'match');
+    assert.equal(res.env.DRIFT_ACTION, 'close');
+    assert.equal(res.env.DRIFT_REASON, 'match');
+    assert.match(res.log, new RegExp(`contents/server/package.json\\?ref=${SHA}`));
+    assert.equal(curls(res), 1);
+    assert.equal(res.files['drift-title'], undefined, 'success never opens an issue');
+  });
+
+  it('closes when the live board is AHEAD (semver, not string order)', () => {
+    const res = runStep('deploy', ev({ FAKE_PKG_VERSION: '3.9.0', FAKE_HEALTH_BODY: health('3.10.0') }));
+    assert.equal(res.outputs.outcome, 'running_ahead');
+    assert.equal(res.env.DRIFT_ACTION, 'close');
+    const minor = runStep('deploy', ev({ FAKE_PKG_VERSION: '3.23.9', FAKE_HEALTH_BODY: health('4.0.0') }));
+    assert.equal(minor.outputs.outcome, 'running_ahead');
+  });
+
+  it('behind is expected (Railway waits for this run): no issue, no close, exit 0, ONE curl', () => {
+    for (const live of ['3.22.1', '3.10.0', '3.23.0-rc.1']) {
+      const res = runStep('deploy', ev({ FAKE_HEALTH_BODY: health(live) }));
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.outputs.outcome, 'pending', live);
+      assert.equal(res.env.DRIFT_ACTION, undefined, `${live} must not close`);
+      assert.deepEqual(res.files, {}, 'nothing filed');
+      assert.equal(curls(res), 1, 'no poll');
+    }
+  });
+
+  it('an unreachable board is a warning only - never a close, never an issue, exit 0', () => {
+    const res = runStep('deploy', ev({ FAKE_HEALTH_BODY: undefined }));
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.outputs.outcome, 'unreachable');
+    assert.equal(res.env.DRIFT_ACTION, undefined);
+    assert.match(res.stdout, /::warning::/);
+  });
+
+  it('an unreadable version or a failing gh is never a red run and never a close', () => {
+    for (const over of [{ FAKE_PKG_VERSION: 'not-a-version' }, { FAKE_GH_FAIL: '1' }]) {
+      const res = runStep('deploy', ev({ ...over, FAKE_HEALTH_BODY: health('3.23.0') }));
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.outputs.outcome, 'no_expected');
+      assert.equal(res.env.DRIFT_ACTION, undefined);
+      assert.equal(curls(res), 0);
+    }
+  });
+
+  it('a live payload without a version is no close', () => {
+    const res = runStep('deploy', ev({ FAKE_HEALTH_BODY: JSON.stringify({ ok: true }) }));
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.env.DRIFT_ACTION, undefined);
+  });
+});
+
+describe('deploy-drift workflow: daily safety net', { skip: !canRunScripts && 'needs jq' }, () => {
+  const body = (deploy_drift) => JSON.stringify({ version: '3.22.1', deploy_drift });
+
+  it('opens the issue on deploy_drift.status == drift', () => {
+    const res = runStep('health', {
+      FAKE_HEALTH_BODY: body({ status: 'drift', reason: 'behind', running: '3.22.1', latest_tag: '3.23.0' }),
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.outputs.status, 'drift');
+    assert.equal(res.env.DRIFT_ACTION, 'open');
+    assert.equal(res.files['drift-title'], 'Deploy drift: live v3.22.1, latest tag v3.23.0');
+  });
+
+  const synced = (reason, running) =>
+    body({ status: 'in_sync', reason, running, latest_tag: '3.22.1' });
+
+  const ciRuns = (headSha, conclusion) => JSON.stringify([{ headSha, conclusion }]);
+  const caughtUp = (over = {}) => ({
+    FAKE_MAIN_SHA: OTHER_SHA,
+    FAKE_PKG_VERSION: '3.22.1',
+    FAKE_CI_RUNS: ciRuns(OTHER_SHA, 'success'),
+    FAKE_HEALTH_BODY: synced('match', '3.22.1'),
+    ...over,
+  });
+
+  it('closes on match only when live >= server/package.json at the tip of main AND its CI is green', () => {
+    const res = runStep('health', caughtUp());
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.env.DRIFT_ACTION, 'close');
+    assert.equal(res.env.DRIFT_REASON, 'match');
+    assert.equal(res.outputs.main_version, '3.22.1');
+    assert.equal(res.outputs.ci_sha, OTHER_SHA);
+    assert.equal(res.outputs.ci_conclusion, 'success');
+    assert.match(res.log, new RegExp(`contents/server/package.json\\?ref=${OTHER_SHA}`), 'read at the main tip');
+    assert.match(res.log, /^gh run list --workflow CI --branch main --event push --limit 1 --json conclusion,headSha$/m);
+    const ahead = runStep('health', caughtUp({ FAKE_HEALTH_BODY: synced('running_ahead', '3.23.0') }));
+    assert.equal(ahead.env.DRIFT_ACTION, 'close');
+    assert.equal(ahead.env.DRIFT_REASON, 'running_ahead');
+  });
+
+  it('a red, pending or unreadable CI on the main tip leaves the issue open (exit 0)', () => {
+    const cases = {
+      red: { FAKE_CI_RUNS: ciRuns(OTHER_SHA, 'failure') },
+      cancelled: { FAKE_CI_RUNS: ciRuns(OTHER_SHA, 'cancelled') },
+      pending: { FAKE_CI_RUNS: ciRuns(OTHER_SHA, '') },
+      'pending (null)': { FAKE_CI_RUNS: JSON.stringify([{ headSha: OTHER_SHA, conclusion: null }]) },
+      'no runs': { FAKE_CI_RUNS: '[]' },
+      'gh run list fails': { FAKE_CI_RUNS: undefined },
+      'not json': { FAKE_CI_RUNS: '<html>' },
+      'latest run is for an older commit': { FAKE_CI_RUNS: ciRuns(SHA, 'success') },
+    };
+    for (const [name, over] of Object.entries(cases)) {
+      const res = runStep('health', caughtUp(over));
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      assert.equal(res.env.DRIFT_ACTION, undefined, `${name} must leave the issue open`);
+      assert.equal(res.files['drift-close'], undefined, name);
+      assert.match(res.stdout, /::notice::/, name);
+    }
+  });
+
+  it('a red push that bumps no version (live == main version, match) never closes', () => {
+    const res = runStep('health', caughtUp({ FAKE_CI_RUNS: ciRuns(OTHER_SHA, 'failure') }));
+    assert.equal(res.outputs.main_version, '3.22.1');
+    assert.equal(res.outputs.ci_conclusion, 'failure');
+    assert.equal(res.env.DRIFT_ACTION, undefined);
+  });
+
+  it('a red main with an unbumped tag (match, but main ships a newer version) never closes', () => {
+    for (const reason of ['match', 'running_ahead']) {
+      const res = runStep('health', {
+        FAKE_MAIN_SHA: OTHER_SHA,
+        FAKE_PKG_VERSION: '3.23.0',
+        FAKE_HEALTH_BODY: synced(reason, '3.22.1'),
+      });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.env.DRIFT_ACTION, undefined, `${reason} with live behind main must leave the issue open`);
+      assert.equal(res.files['drift-close'], undefined);
+    }
+  });
+
+  it('a prerelease live build is not >= the same release on main', () => {
+    const res = runStep('health', {
+      FAKE_MAIN_SHA: OTHER_SHA,
+      FAKE_PKG_VERSION: '3.23.0',
+      FAKE_HEALTH_BODY: synced('running_ahead', '3.23.0-rc.1'),
+    });
+    assert.equal(res.env.DRIFT_ACTION, undefined);
+  });
+
+  it('fails closed: an unreadable main version leaves the issue open (exit 0)', () => {
+    for (const over of [{ FAKE_GH_FAIL: '1' }, { FAKE_MAIN_SHA: '' }, { FAKE_MAIN_SHA: OTHER_SHA, FAKE_PKG_VERSION: '' }]) {
+      const res = runStep('health', { ...over, FAKE_HEALTH_BODY: synced('match', '3.22.1') });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.env.DRIFT_ACTION, undefined, JSON.stringify(over));
+    }
+  });
+
+  it('an unreachable board or an unknown verdict files nothing', () => {
+    assert.equal(runStep('health', { FAKE_HEALTH_BODY: undefined }).outputs.status, 'unavailable');
+    const res = runStep('health', { FAKE_HEALTH_BODY: body({ status: 'unknown', reason: 'check_failed' }) });
+    assert.equal(res.status, 0);
+    assert.equal(res.env.DRIFT_ACTION, undefined);
+  });
+
+  it('fails loudly on a status it does not understand', () => {
+    const res = runStep('health', { FAKE_HEALTH_BODY: body({ status: 'weird' }) });
+    assert.notEqual(res.status, 0);
+  });
+});
