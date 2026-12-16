@@ -455,8 +455,10 @@ PORT=4000 HOST=127.0.0.1 npm --prefix server start
 - **A red CI on `main` SKIPS the deploy** (`checkSuites: true`) and the old
   build keeps serving a healthy `/api/health`. Two things catch that: the
   in-app monitor (`server/deployDrift.js`; `deploy_drift` in `/api/health`,
-  checked at boot, then every 2 h plus one recheck just after the 45 min grace
-  boundary, Telegram on transitions) and `.github/workflows/deploy-drift.yml`,
+  checked at boot, then every 2 h; a check that finds the build behind a
+  release still inside the 45 min grace window schedules one recheck just
+  after that boundary, unless the next 2 h tick comes first; Telegram on
+  transitions) and `.github/workflows/deploy-drift.yml`,
   which since v3.23.0 runs when CI on `main` completes instead of polling on a
   cron: a CI failure opens or updates the single `Deploy drift:` issue at once,
   a CI success makes one non-blocking check and closes it only if the live
