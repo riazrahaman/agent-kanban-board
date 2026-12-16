@@ -15,6 +15,8 @@ import {
   DEFAULT_TAGS_API_URL,
 } from '../deployDrift.js';
 import { compareSemver, parseSemver, pickHighestTag } from '../semver.js';
+import { APP_VERSION } from '../version.js';
+import { runStep, driftSteps, hasTool } from './support/workflowStep.js';
 
 // §2.10 (v3.9.5) — deploy-drift monitor.
 //
@@ -492,6 +494,91 @@ describe('deploy-drift: GET /api/health', () => {
       assert.ok(!/@|api\.github\.com/.test(JSON.stringify(d)), 'no URLs in the drift block');
     } finally {
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+// v3.23.0 (card drift-grace-close-fix) - the workflow's close step keyed on
+// `deploy_drift.status == 'in_sync'`, but evaluateDrift also reports `in_sync`
+// (reason `behind_within_grace`) while the live build is still BEHIND the newest
+// release. A grace timer that restarts (the server rebooted) could therefore
+// close an open drift issue for a drift that never ended. The workflow now
+// closes only on reason `match` or `running_ahead`. These tests feed the REAL
+// /api/health payload, after a real check, into the workflow's own health-step
+// script (bash, fake curl) and assert what it decides.
+describe('deploy-drift: the workflow closes the issue only on match / running_ahead', {
+  skip: !hasTool('jq') && 'needs jq',
+}, () => {
+  const [major] = APP_VERSION.split('.').map(Number);
+  const NEWER = `${major + 1}.0.0`;
+
+  async function healthAfterCheck({ release, graceMs }) {
+    resetDeployDriftState();
+    await runDeployDriftCheck({
+      fetchImpl: githubFetch({ release, tags: [] }),
+      now: Date.parse('2026-12-16T12:00:00Z'),
+      graceMs,
+      send: false,
+    });
+    const app = createApp();
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/health`);
+      return await res.text();
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      resetDeployDriftState();
+    }
+  }
+
+  it('behind_within_grace is in_sync on the API but does NOT close the issue', async () => {
+    const decision = evaluateDrift({ running: APP_VERSION, latestTag: NEWER, now: 1000, graceMs: GRACE });
+    assert.deepEqual([decision.status, decision.reason], ['in_sync', 'behind_within_grace'],
+      'why status alone is unsafe: in_sync while BEHIND');
+
+    const body = await healthAfterCheck({ release: NEWER, graceMs: 60 * 60 * 1000 });
+    assert.equal(JSON.parse(body).deploy_drift.reason, 'behind_within_grace');
+    const res = runStep('health', { FAKE_HEALTH_BODY: body });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.outputs.status, 'in_sync');
+    assert.equal(res.outputs.reason, 'behind_within_grace', 'reason is a step output');
+    assert.equal(res.env.DRIFT_ACTION, undefined, 'no close requested');
+    assert.equal(res.files['drift-close'], undefined);
+  });
+
+  it('match closes the issue', async () => {
+    const body = await healthAfterCheck({ release: APP_VERSION, graceMs: GRACE });
+    const res = runStep('health', { FAKE_HEALTH_BODY: body });
+    assert.equal(res.outputs.reason, 'match');
+    assert.equal(res.env.DRIFT_ACTION, 'close');
+    assert.equal(res.env.DRIFT_REASON, 'match');
+  });
+
+  it('running_ahead closes the issue', async () => {
+    const body = await healthAfterCheck({ release: '0.0.1', graceMs: GRACE });
+    const res = runStep('health', { FAKE_HEALTH_BODY: body });
+    assert.equal(res.outputs.reason, 'running_ahead');
+    assert.equal(res.env.DRIFT_ACTION, 'close');
+    assert.equal(res.env.DRIFT_REASON, 'running_ahead');
+  });
+
+  it('behind past the grace window opens the issue, never closes it', async () => {
+    const body = await healthAfterCheck({ release: NEWER, graceMs: 0 });
+    const res = runStep('health', { FAKE_HEALTH_BODY: body });
+    assert.equal(res.outputs.status, 'drift');
+    assert.equal(res.outputs.reason, 'behind');
+    assert.equal(res.env.DRIFT_ACTION, 'open');
+  });
+
+  it('the close step itself is guarded on the reason, not on status == in_sync', () => {
+    const close = driftSteps().find((s) => (s.if || '').includes("env.DRIFT_ACTION == 'close'"));
+    assert.ok(close, 'close step exists');
+    assert.match(close.if, /env\.DRIFT_REASON == 'match'/);
+    assert.match(close.if, /env\.DRIFT_REASON == 'running_ahead'/);
+    for (const step of driftSteps()) {
+      assert.doesNotMatch(step.if || '', /in_sync/, `step '${step.name}' must not key on in_sync`);
     }
   });
 });
