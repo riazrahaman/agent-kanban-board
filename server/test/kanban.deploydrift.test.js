@@ -1,4 +1,4 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../server.js';
 import {
@@ -554,9 +554,13 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
     assert.equal(res.files['drift-close'], undefined);
   });
 
+  // The safety net also requires live >= server/package.json at the tip of
+  // main (fake `gh` serves FAKE_PKG_VERSION there).
+  const onMain = (version) => ({ FAKE_MAIN_SHA: 'c'.repeat(40), FAKE_PKG_VERSION: version });
+
   it('match closes the issue', async () => {
     const body = await healthAfterCheck({ release: APP_VERSION, graceMs: GRACE });
-    const res = runStep('health', { FAKE_HEALTH_BODY: body });
+    const res = runStep('health', { ...onMain(APP_VERSION), FAKE_HEALTH_BODY: body });
     assert.equal(res.outputs.reason, 'match');
     assert.equal(res.env.DRIFT_ACTION, 'close');
     assert.equal(res.env.DRIFT_REASON, 'match');
@@ -564,10 +568,21 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
 
   it('running_ahead closes the issue', async () => {
     const body = await healthAfterCheck({ release: '0.0.1', graceMs: GRACE });
-    const res = runStep('health', { FAKE_HEALTH_BODY: body });
+    const res = runStep('health', { ...onMain(APP_VERSION), FAKE_HEALTH_BODY: body });
     assert.equal(res.outputs.reason, 'running_ahead');
     assert.equal(res.env.DRIFT_ACTION, 'close');
     assert.equal(res.env.DRIFT_REASON, 'running_ahead');
+  });
+
+  it('match does NOT close while main ships a newer, untagged version (red release commit)', async () => {
+    // The tag is pushed only after CI is green: a red release commit leaves the
+    // newest tag == the live build, so the in-app verdict says `match`.
+    const body = await healthAfterCheck({ release: APP_VERSION, graceMs: GRACE });
+    assert.equal(JSON.parse(body).deploy_drift.reason, 'match');
+    const res = runStep('health', { ...onMain(NEWER), FAKE_HEALTH_BODY: body });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.env.DRIFT_ACTION, undefined, 'issue stays open');
+    assert.equal(res.files['drift-close'], undefined);
   });
 
   it('behind past the grace window opens the issue, never closes it', async () => {
@@ -658,5 +673,68 @@ describe('deploy-drift: 2 h default interval and the grace-boundary recheck', ()
       null,
       'a 10 min interval reaches the boundary on its own',
     );
+  });
+
+  // Timer-level proof that startDeployDrift really schedules the recheck and
+  // stopDeployDrift really clears it. Only setTimeout/setInterval are mocked:
+  // Date stays real (the delay is computed from drift_since ~= now, so it is
+  // graceMs + slack to within the few ms the test takes) and setImmediate stays
+  // real so the async check can be flushed.
+  describe('grace recheck on the real timers (mock.timers)', () => {
+    const BOOT_TICK_MS = 10000; // > the 5 s boot delay, << the 2 h interval
+    const ENV_KEYS = ['KANBAN_DEPLOY_DRIFT_INTERVAL_MS', 'KANBAN_DEPLOY_DRIFT_GRACE_MS'];
+    const flush = async () => {
+      for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    async function withMockedMonitor(fn) {
+      const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+      for (const k of ENV_KEYS) delete process.env[k];
+      stopDeployDrift();
+      resetDeployDriftState();
+      mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+      const [major] = APP_VERSION.split('.').map(Number);
+      const fetchImpl = githubFetch({ release: `${major + 1}.0.0`, tags: [] });
+      try {
+        assert.ok(startDeployDrift({ fetchImpl }));
+        mock.timers.tick(BOOT_TICK_MS);
+        await flush();
+        assert.equal(deployDriftStatus().reason, 'behind_within_grace', 'boot check saw a mismatch in grace');
+        await fn(fetchImpl);
+      } finally {
+        stopDeployDrift();
+        mock.timers.reset();
+        resetDeployDriftState();
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    }
+
+    it('a mismatch inside the grace window schedules ONE check just after the boundary', async () => {
+      await withMockedMonitor(async (fetchImpl) => {
+        const afterBoot = fetchImpl.calls.length;
+        mock.timers.tick(DEFAULT_GRACE_MS - 5 * 60 * 1000);
+        await flush();
+        assert.equal(fetchImpl.calls.length, afterBoot, 'nothing before the boundary');
+        mock.timers.tick(5 * 60 * 1000 + GRACE_RECHECK_SLACK_MS);
+        await flush();
+        // Date is real, so the re-read verdict is still inside grace; the
+        // proof here is that the timer fired and a check went out.
+        assert.ok(fetchImpl.calls.length > afterBoot, 'the grace recheck ran');
+      });
+    });
+
+    it('stopDeployDrift clears the pending grace recheck', async () => {
+      await withMockedMonitor(async (fetchImpl) => {
+        const afterBoot = fetchImpl.calls.length;
+        assert.equal(stopDeployDrift(), true);
+        mock.timers.tick(DEFAULT_GRACE_MS + GRACE_RECHECK_SLACK_MS + 60000);
+        await flush();
+        assert.equal(fetchImpl.calls.length, afterBoot, 'no check after stop');
+        assert.equal(isDeployDriftRunning(), false);
+      });
+    });
   });
 });

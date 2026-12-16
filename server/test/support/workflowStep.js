@@ -4,9 +4,11 @@
 //
 // The fakes are driven by env vars the caller passes:
 //   FAKE_MAIN_SHA        what `gh api repos/<r>/commits/main` prints
-//   FAKE_PKG_VERSION     the version in server/package.json at head_sha
+//   FAKE_PKG_VERSION     the version in server/package.json at any ref
 //   FAKE_HEALTH_BODY     what `curl $HEALTH_URL` prints (unset = curl fails)
-// Every fake invocation is appended to $FAKE_LOG.
+//   FAKE_GH_FAIL         when set, every `gh` call fails (exit 1)
+// Every fake invocation is appended to $FAKE_LOG. The scripts cap `gh` with
+// coreutils `timeout`; a host without it gets a pass-through shim.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, chmodSync, mkdirSync, existsSync } from 'node:fs';
@@ -40,6 +42,10 @@ export function hasTool(name) {
 
 const FAKE_GH = `#!/bin/bash
 echo "gh $*" >> "$FAKE_LOG"
+if [ -n "\${FAKE_GH_FAIL+x}" ]; then
+  echo "gh: HTTP 502" >&2
+  exit 1
+fi
 case "$*" in
   *commits/main*) printf '%s\\n' "$FAKE_MAIN_SHA" ;;
   *contents/server/package.json*) printf '{"version":"%s"}' "$FAKE_PKG_VERSION" | base64 ;;
@@ -54,6 +60,11 @@ if [ -z "\${FAKE_HEALTH_BODY+x}" ]; then
   exit 7
 fi
 printf '%s' "$FAKE_HEALTH_BODY"
+`;
+
+const TIMEOUT_SHIM = `#!/bin/bash
+shift
+exec "$@"
 `;
 
 /** Parse a GITHUB_OUTPUT / GITHUB_ENV style key=value file. */
@@ -82,6 +93,10 @@ export function runStep(id, env = {}) {
   writeFileSync(join(bin, 'curl'), FAKE_CURL);
   chmodSync(join(bin, 'gh'), 0o755);
   chmodSync(join(bin, 'curl'), 0o755);
+  if (!hasTool('timeout')) {
+    writeFileSync(join(bin, 'timeout'), TIMEOUT_SHIM);
+    chmodSync(join(bin, 'timeout'), 0o755);
+  }
   const script = join(dir, 'step.sh');
   writeFileSync(script, step.run);
   const outputFile = join(dir, 'output');
@@ -101,8 +116,7 @@ export function runStep(id, env = {}) {
     GH_REPO: 'owner/repo',
     HEALTH_URL: 'https://board.example/api/health',
     DRIFT_LABEL: 'ops',
-    POLL_ATTEMPTS: '3',
-    POLL_INTERVAL_S: '0',
+    GH_TIMEOUT_S: '30',
     ...env,
   };
   for (const [k, v] of Object.entries(childEnv)) {
