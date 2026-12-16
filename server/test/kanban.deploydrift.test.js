@@ -555,8 +555,13 @@ describe('deploy-drift: the workflow closes the issue only on match / running_ah
   });
 
   // The safety net also requires live >= server/package.json at the tip of
-  // main (fake `gh` serves FAKE_PKG_VERSION there).
-  const onMain = (version) => ({ FAKE_MAIN_SHA: 'c'.repeat(40), FAKE_PKG_VERSION: version });
+  // main (fake `gh` serves FAKE_PKG_VERSION there) and a green push CI run on
+  // main for that tip (fake `gh run list` serves FAKE_CI_RUNS).
+  const onMain = (version) => ({
+    FAKE_MAIN_SHA: 'c'.repeat(40),
+    FAKE_PKG_VERSION: version,
+    FAKE_CI_RUNS: JSON.stringify([{ headSha: 'c'.repeat(40), conclusion: 'success' }]),
+  });
 
   it('match closes the issue', async () => {
     const body = await healthAfterCheck({ release: APP_VERSION, graceMs: GRACE });

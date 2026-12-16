@@ -38,10 +38,12 @@ name: Deploy drift
 # A daily schedule and manual dispatch remain as the SAFETY NET: they read the
 # board's own `/api/health` -> `deploy_drift` verdict. They close an open drift
 # issue only when the reason is `match` / `running_ahead` AND the live version
-# is >= server/package.json at the tip of main. The in-app verdict compares to
-# the newest TAG, and a release is tagged only after CI is green, so a red main
-# with an unbumped tag reads `match` while the release is still undeployed:
-# that must never auto-close the issue.
+# is >= server/package.json at the tip of main AND the latest push CI run on
+# main is for that tip commit and concluded `success`. The in-app verdict
+# compares to the newest TAG, and a release is tagged only after CI is green,
+# so a red main with an unbumped tag reads `match` while the release is still
+# undeployed; a red push that bumps no version reads `match` with live == main.
+# Neither may auto-close the issue. Unreadable CI state leaves it open.
 #
 # A drift is REPORTED, never raised as a CI failure: a red run here would be
 # indistinguishable from the workflow itself being broken. The job only fails on
@@ -68,6 +70,8 @@ on:
 permissions:
   contents: read
   issues: write
+  # Read-only: the safety net reads the latest CI run on main (`gh run list`).
+  actions: read
 
 # One queue PER EVENT TYPE. With a single group, `cancel-in-progress: false`
 # still REPLACES a pending run, so a queued CI-failure verdict could be dropped
@@ -79,8 +83,8 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    # No step waits for anything: worst case is ~7 `gh` calls capped at 30 s
-    # plus one or two `curl` calls capped at 20 s, about 4.5 min.
+    # No step waits for anything: worst case is ~8 `gh` calls capped at 30 s
+    # plus one or two `curl` calls capped at 20 s, about 5 min.
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -311,8 +315,9 @@ jobs:
               # the newest TAG, which is pushed only after CI is green. A red
               # release commit leaves the old tag in place, so the board reads
               # `match` while main's version is still undeployed. Close only when
-              # the live build is ALSO >= server/package.json at the tip of main;
-              # if that cannot be read, fail closed (leave the issue open).
+              # the live build is ALSO >= server/package.json at the tip of main
+              # AND the newest push CI run on main is for that tip and concluded
+              # success; if either cannot be read, fail closed (leave it open).
               case "$reason" in
                 match|running_ahead)
                   main_sha="$(timeout "$GH_TIMEOUT_S" gh api "repos/${GH_REPO}/commits/main" --jq .sha 2>/dev/null || true)"
@@ -322,13 +327,34 @@ jobs:
                       | base64 -d | jq -r '.version // empty') 2>/dev/null || true)"
                   fi
                   echo "main_version=$main_version" >> "$GITHUB_OUTPUT"
+                  ci_sha=""
+                  ci_conclusion=""
+                  if [ -n "$main_version" ] && version_ge "$running" "$main_version"; then
+                    # A red push that does NOT bump the version leaves live ==
+                    # main's version, so the version gate alone would close a
+                    # cifail issue while main is still red. Also require the
+                    # newest push CI run on main to be FOR the tip and green.
+                    ci_run="$( (timeout "$GH_TIMEOUT_S" gh run list --workflow CI --branch main --event push --limit 1 --json conclusion,headSha \
+                      | jq -r '.[0] // empty | "\(.headSha // "") \(.conclusion // "")"') 2>/dev/null || true)"
+                    ci_sha="${ci_run%% *}"
+                    ci_conclusion="${ci_run#* }"
+                    [ "$ci_run" = "${ci_run#* }" ] && ci_conclusion=""
+                  fi
+                  {
+                    echo "ci_sha=$ci_sha"
+                    echo "ci_conclusion=$ci_conclusion"
+                  } >> "$GITHUB_OUTPUT"
                   if [ -z "$main_version" ]; then
                     echo "::notice::could not read server/package.json at the tip of main; leaving any open drift issue as it is."
                   elif ! version_ge "$running" "$main_version"; then
                     echo "::notice::deploy_drift reason is '$reason' but live v$running is behind main's v$main_version (release not deployed or not tagged yet); leaving any open drift issue as it is."
+                  elif [ -z "$ci_sha" ] || [ "$ci_sha" != "$main_sha" ]; then
+                    echo "::notice::could not read a push CI run on main for the tip ${main_sha:0:7} (latest run: '${ci_sha:0:7}'); leaving any open drift issue as it is."
+                  elif [ "$ci_conclusion" != "success" ]; then
+                    echo "::notice::CI on main at ${main_sha:0:7} is '${ci_conclusion:-pending}', not success; leaving any open drift issue as it is."
                   else
                     printf '%s\n' \
-                      "Back in sync: the live board now runs \`v${running}\` (${reason}) against the newest release \`v${latest}\` and \`v${main_version}\` on main. Closing." \
+                      "Back in sync: the live board now runs \`v${running}\` (${reason}) against the newest release \`v${latest}\` and \`v${main_version}\` on main, whose CI is green. Closing." \
                       > "$RUNNER_TEMP/drift-close"
                     {
                       echo "DRIFT_ACTION=close"

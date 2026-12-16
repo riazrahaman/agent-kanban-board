@@ -6,6 +6,7 @@
 //   FAKE_MAIN_SHA        what `gh api repos/<r>/commits/main` prints
 //   FAKE_PKG_VERSION     the version in server/package.json at any ref
 //   FAKE_HEALTH_BODY     what `curl $HEALTH_URL` prints (unset = curl fails)
+//   FAKE_CI_RUNS         JSON that `gh run list` prints (unset = that call fails)
 //   FAKE_GH_FAIL         when set, every `gh` call fails (exit 1)
 // Every fake invocation is appended to $FAKE_LOG. The scripts cap `gh` with
 // coreutils `timeout`; a host without it gets a pass-through shim.
@@ -49,6 +50,12 @@ fi
 case "$*" in
   *commits/main*) printf '%s\\n' "$FAKE_MAIN_SHA" ;;
   *contents/server/package.json*) printf '{"version":"%s"}' "$FAKE_PKG_VERSION" | base64 ;;
+  "run list"*)
+    if [ -z "\${FAKE_CI_RUNS+x}" ]; then
+      echo "gh: HTTP 403 Resource not accessible by integration" >&2
+      exit 1
+    fi
+    printf '%s\n' "$FAKE_CI_RUNS" ;;
   *) exit 0 ;;
 esac
 `;
