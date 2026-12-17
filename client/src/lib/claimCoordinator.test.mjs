@@ -2,6 +2,7 @@
 // bundles the TS source into ESM at test time so this runs on every Node version
 // CI covers (mirrors signalStats.test.mjs).
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { build } from 'esbuild'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,10 +20,21 @@ const result = await build({
   platform: 'node',
   target: 'node20',
 })
+const apiBuild = await build({
+  entryPoints: [join(__dirname, '..', 'api.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+  target: 'node20',
+})
 const tmpDir = await mkdtemp(join(tmpdir(), 'claimCoordinator-test-'))
 const tmpFile = join(tmpDir, 'claimCoordinator.bundle.mjs')
+const tmpApiFile = join(tmpDir, 'api.bundle.mjs')
 await writeFile(tmpFile, result.outputFiles[0].text)
+await writeFile(tmpApiFile, apiBuild.outputFiles[0].text)
 const coord = await import(pathToFileURL(tmpFile).href)
+const api = await import(pathToFileURL(tmpApiFile).href)
 await rm(tmpDir, { recursive: true, force: true })
 
 // A held task with a lease window of `windowMs` as of `base`.
@@ -158,7 +170,7 @@ test('observedLeaseWindowMs calibrates to the real server TTL', () => {
   // A 60s server TTL: a freshly renewed lease shows ~60s remaining.
   const fresh = heldTask({ claim_expires_at: new Date(now + 60000).toISOString() })
   const estimate = coord.observedLeaseWindowMs([fresh], 'agentA', now)
-  assert.ok(estimate >= 59000 && estimate <= 60000, `expected ~60000, got ${estimate}`)
+  assert.equal(estimate, 60000)
 
   // With the real window known, a lease at 50s remaining is NOT yet due; under
   // the old hard-coded 300000 assumption it was (50000 <= 0.5 * 300000), which
@@ -178,7 +190,7 @@ test('observedLeaseWindowMs keeps the high-water mark and ignores other agents',
     claim_expires_at: new Date(now + 999000).toISOString(),
     })
   const estimate = coord.observedLeaseWindowMs([mine, theirs], 'agentA', now)
-  assert.ok(estimate <= 60000, `another agent's lease must not skew the estimate, got ${estimate}`)
+  assert.equal(estimate, 60000, 'another agent lease must not skew the estimate')
 
   // A lease decaying toward expiry must not drag the estimate down with it.
   const decayed = coord.observedLeaseWindowMs([mine], 'agentA', now + 55000, estimate)
@@ -222,3 +234,57 @@ test('heartbeatTargets emits nothing when no lease is due', () => {
 function pm_sort(rows) {
   return [...rows].sort((a, b) => a.id.localeCompare(b.id))
 }
+
+test('contract: LOST_LEASE_PATTERN classifies every 409 reason/error emitted by server renewLease and heartbeat route', async (t) => {
+  const storeSource = readFileSync(join(__dirname, '..', '..', '..', 'server', 'store.js'), 'utf8')
+  const tasksRouteSource = readFileSync(join(__dirname, '..', '..', '..', 'server', 'routes', 'tasks.js'), 'utf8')
+
+  const renewMatch = storeSource.match(/export async function renewLease\([\s\S]*?\n\}\s*\n/)
+  assert.ok(renewMatch, 'server/store.js must define renewLease')
+  const renewBody = renewMatch[0]
+
+  const heartbeatMatch = tasksRouteSource.match(/router\.post\('\/:id\/heartbeat'[\s\S]*?\n\}\)\);/)
+  assert.ok(heartbeatMatch, 'server/routes/tasks.js must define POST /:id/heartbeat')
+  const heartbeatBody = heartbeatMatch[0]
+
+  // Verify the route forwards both `error` and `reason` on 409 responses.
+  assert.match(heartbeatBody, /if \(result\.status === 409\)/)
+  assert.match(heartbeatBody, /error:\s*result\.error/)
+  assert.match(heartbeatBody, /reason:\s*result\.reason/)
+
+  // Collect every 409 `{ error, status: 409, reason }` returned by renewLease.
+  const cases = [...renewBody.matchAll(/error:\s*'([^']+)',\s*status:\s*409,\s*reason:\s*'([^']+)'/g)]
+    .map((m) => ({ error: m[1], reason: m[2] }))
+  assert.deepEqual(
+    cases.map((c) => c.reason).sort(),
+    ['not_claimed', 'not_lease_holder'],
+  )
+
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+
+  const assertHeartbeatClassified = async (status, body, expectedLost) => {
+    globalThis.fetch = async () => new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })
+    let thrown = null
+    try {
+      await api.heartbeatTask('t1', 'agentA', { project: 'p' })
+    } catch (err) {
+      thrown = err
+    }
+    assert.ok(thrown instanceof Error, `expected heartbeatTask to throw for status ${status}`)
+    assert.equal(coord.isLostLeaseError(thrown.message), expectedLost, `classification for: ${thrown.message}`)
+  }
+
+  for (const { error, reason } of cases) {
+    await assertHeartbeatClassified(409, { error, reason }, true)
+  }
+
+  // Non-409 server responses from renewLease / route must NOT match LOST_LEASE_PATTERN.
+  assert.match(renewBody, /status:\s*404/)
+  await assertHeartbeatClassified(404, { error: 'Task not found' }, false)
+  await assertHeartbeatClassified(400, { error: 'agent_id is required' }, false)
+  await assertHeartbeatClassified(500, { error: 'Internal Server Error' }, false)
+})
