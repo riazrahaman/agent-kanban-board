@@ -128,3 +128,22 @@ export function authHeaders(
   if (agent) headers['X-Agent-Id'] = headerSafeAgentId(agent)
   return headers
 }
+
+/**
+ * Which agent-binding labels the header shows. Pure so the rules are testable
+ * without rendering: a note (changed or rejected id) replaces the "unbound ·
+ * press enter" hint, which would otherwise contradict a "not bound" note by
+ * promising that Enter will bind; `bound` is the live claim summary.
+ */
+export function agentBindingLabels(
+  draft: string,
+  agentId: string,
+  note: string | null,
+): { note: string | null; unbound: boolean; bound: boolean } {
+  const typed = draft.trim()
+  return {
+    note,
+    unbound: !note && typed !== agentId,
+    bound: Boolean(agentId) && typed === agentId,
+  }
+}

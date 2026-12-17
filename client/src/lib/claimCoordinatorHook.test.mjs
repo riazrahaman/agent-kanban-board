@@ -174,20 +174,26 @@ test('with the stream delivering nothing, the hook claims once and then holds', 
 test('a lost lease releases the held claim so the next tick claims again', async (t) => {
   const clock = withFakeClock(t)
   let claims = 0
+  const beats = []
   globalThis.__api = {
     nextClaim: async () => {
       claims += 1
-      // Lease nearly over so the coordinator heartbeats it on the next tick.
-      return { ...claimedTask(`t${claims}`), claim_lease_ms: 600000, claim_expires_at: new Date(clock.now() + 1000).toISOString() }
+      // Inside the renew window (200s of a 600s lease) and far beyond one tick,
+      // so the lease is still live and due when the next tick heartbeats it. A
+      // deadline shorter than the tick (the old +1000) expired first, the
+      // heartbeat never ran, and the re-claim assertion passed vacuously.
+      return { ...claimedTask(`t${claims}`), claim_lease_ms: 600000, claim_expires_at: new Date(clock.now() + 200000).toISOString() }
     },
-    heartbeatTask: async () => { throw new Error('heartbeat failed (409) (not_lease_holder)') },
+    heartbeatTask: async (id) => { beats.push(id); throw new Error('heartbeat failed (409) (not_lease_holder)') },
   }
   const h = mount({ agentId: AGENT, tasks: [], ready: true, intervalMs: 5000 })
   t.after(h.unmount)
   await clock.flush()
   assert.equal(claims, 1)
+  assert.deepEqual(beats, [], 'a fresh claim is not heartbeated in the tick that claimed it')
 
   await clock.advance(5000)
+  assert.deepEqual(beats, ['t1'], 'the live lease was really heartbeated and rejected')
   assert.equal(claims, 2, 'lost lease on tick 1 immediately allows one re-claim in the same tick')
 })
 
@@ -226,7 +232,8 @@ test('a busy first snapshot prevents auto-claim while allowing heartbeats', asyn
   const holding = {
     ...claimedTask('held'),
     claim_lease_ms: 600000,
-    claim_expires_at: new Date(clock.now() + 1000).toISOString(),
+    // Live for the whole test, so the snapshot itself stays busy.
+    claim_expires_at: new Date(clock.now() + 200000).toISOString(),
   }
   globalThis.__api = {
     nextClaim: async () => claimedTask(`t${++claims}`),
@@ -1189,4 +1196,134 @@ test('cross: a held card answered as DONE while the stream is down stops heartbe
   await clock.advance(5000)
   assert.equal(beats, 1)
   assert.equal(claims, 1)
+})
+
+test('holding an active card clears the claim backoff and its retry message', async (t) => {
+  const clock = withFakeClock(t)
+  let claims = 0
+  let limited = true
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      if (limited) throw Object.assign(new Error('next-claim failed (409) (claim_limit)'), { status: 409, reason: 'claim_limit' })
+      return null
+    },
+    heartbeatTask: async (id) => ({ ...claimedTask(id), claim_expires_at: new Date(clock.now() + 600000).toISOString() }),
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5000 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await clock.flush()
+  await clock.advance(5000) // failure 2 -> skip one tick
+  assert.equal(claims, 2)
+  assert.match(h.render(props).lastError ?? '', /retrying auto-claim/i)
+
+  // The stream shows the agent working a card (claimed elsewhere, e.g. the CLI).
+  const working = { ...claimedTask('busy'), claim_expires_at: new Date(clock.now() + 600000).toISOString() }
+  h.render({ ...props, tasks: [working] })
+  await clock.advance(5000)
+  assert.equal(h.render({ ...props, tasks: [working] }).lastError, null, 'no stale "retrying" while working')
+
+  // Once the card is done the next limit starts again from the first step
+  // (retry on the very next tick), not from where the old streak left off.
+  const done = { ...working, status: 'DONE', version: working.version + 1 }
+  h.render({ ...props, tasks: [done] })
+  await clock.advance(5000)
+  assert.equal(claims, 3)
+  await clock.advance(5000)
+  assert.equal(claims, 4, 'failures were reset while holding: first-step backoff retries next tick')
+})
+
+// --- second, independent coverage for thinly-covered mutations ------------
+
+test('a heartbeat answered as READY releases the card even while the stream copy is stale (stream up)', async (t) => {
+  // c2: renewed-but-no-longer-active must tombstone. Independent of the
+  // stream-down DONE test: here the stream is up but has not delivered the
+  // move yet, and the agent is free to claim again straight away.
+  const clock = withFakeClock(t)
+  let beats = 0
+  let claims = 0
+  const held = {
+    ...claimedTask('returned'),
+    version: 2,
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(clock.now() + 200000).toISOString(),
+  }
+  globalThis.__api = {
+    heartbeatTask: async () => {
+      beats += 1
+      return { ...held, status: 'READY', version: 3, claim_expires_at: new Date(clock.now() + 200000).toISOString() }
+    },
+    nextClaim: async () => { claims += 1; return null },
+  }
+  const props = { agentId: AGENT, tasks: [held], ready: true, intervalMs: 5000, streamUp: true }
+  const h = mount(props)
+  t.after(h.unmount)
+  await clock.flush()
+  assert.equal(beats, 1)
+  assert.equal(claims, 1, 'released in the same tick, so the agent asks for work')
+  await clock.advance(5000)
+  await clock.advance(5000)
+  assert.equal(beats, 1, 'the stale IN_PROGRESS copy is not heartbeated again')
+  assert.equal(claims, 3)
+})
+
+test('every heartbeat carries the binding signal, and unmount aborts it', async (t) => {
+  // d4: the abort signal must reach heartbeatTask (not only nextClaim).
+  const clock = withFakeClock(t)
+  const signals = []
+  const held = {
+    ...claimedTask('held'),
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(clock.now() + 200000).toISOString(),
+  }
+  globalThis.__api = {
+    heartbeatTask: (_, __, options) => { signals.push(options?.signal); return new Promise(() => {}) },
+    nextClaim: async () => null,
+  }
+  const h = mount({ agentId: AGENT, tasks: [held], ready: true, intervalMs: 5000 })
+  await clock.flush()
+  assert.equal(signals.length, 1)
+  assert.ok(signals[0] instanceof AbortSignal, 'heartbeatTask receives an AbortSignal')
+  assert.equal(signals[0].aborted, false)
+  h.unmount()
+  assert.equal(signals[0].aborted, true, 'unmount cancels the in-flight heartbeat')
+})
+
+test('a heartbeat 403 pause survives a project switch and clears only on a token change', async (t) => {
+  // e4: the pause is keyed on authEpoch (not project, not time).
+  const clock = withFakeClock(t)
+  let beats = 0
+  let status = 403
+  const held = {
+    ...claimedTask('held'),
+    project: 'alpha',
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(clock.now() + 200000).toISOString(),
+  }
+  globalThis.__api = {
+    heartbeatTask: async (id) => {
+      beats += 1
+      if (status) throw Object.assign(new Error(`heartbeat failed (${status}) (Forbidden)`), { status })
+      return { ...held, id, claim_expires_at: new Date(clock.now() + 200000).toISOString() }
+    },
+    nextClaim: async () => null,
+  }
+  const props = { agentId: AGENT, tasks: [held], projects: ['alpha'], ready: true, intervalMs: 5000 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await clock.flush()
+  assert.equal(beats, 1)
+
+  status = 0
+  const beta = { ...props, tasks: [], projects: ['beta'] }
+  h.render(beta)
+  await clock.advance(5000)
+  await clock.advance(5000)
+  assert.equal(beats, 1, 'a project switch does not lift a credential pause')
+  assert.match(h.render(beta).lastError ?? '', /heartbeats paused/i)
+
+  h.render({ ...beta, authEpoch: 7 })
+  await clock.advance(5000)
+  assert.equal(beats, 2, 'the new token resumes heartbeats for the held alpha card')
 })

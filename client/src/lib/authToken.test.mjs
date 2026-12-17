@@ -140,3 +140,31 @@ test('bindableAgentId explains a changed or rejected id and is silent otherwise'
   assert.equal(rejected.id, '')
   assert.match(rejected.note ?? '', /not bound/i)
 })
+
+test('header binding labels: a note replaces the "unbound" hint, never both', () => {
+  const rejected = auth.bindableAgentId('агент')
+  // Rejected id: the draft stays as typed and differs from the binding.
+  assert.deepEqual(auth.agentBindingLabels('агент', 'builder-1', rejected.note), {
+    note: rejected.note, unbound: false, bound: false,
+  })
+  // A changed id ("builder-1-" bound as "builder-1"): note plus the live summary.
+  const changed = auth.bindableAgentId('builder-1-')
+  assert.deepEqual(auth.agentBindingLabels(changed.id, changed.id, changed.note), {
+    note: changed.note, unbound: false, bound: true,
+  })
+  // After an edit clears the note, the plain rules apply again.
+  assert.deepEqual(auth.agentBindingLabels('builder-2', 'builder-1', null), { note: null, unbound: true, bound: false })
+  assert.deepEqual(auth.agentBindingLabels(' builder-1 ', 'builder-1', null), { note: null, unbound: false, bound: true })
+  assert.deepEqual(auth.agentBindingLabels('', '', null), { note: null, unbound: false, bound: false })
+})
+
+test('App clears a stale agent note on edit and renders the labels from the helper', async () => {
+  const { readFileSync } = await import('node:fs')
+  const app = readFileSync(join(__dirname, '..', 'App.tsx'), 'utf8')
+  assert.match(app, /agentBindingLabels\(agentDraft, agentId, agentNote\)/)
+  assert.match(app, /onChange=\{\(e\) => \{\s*setAgentDraft\(e\.target\.value\)[\s\S]{0,120}setAgentNote\(null\)/,
+    'editing the agent id must clear the previous commit note')
+  assert.match(app, /\{agentLabels\.unbound && \(/)
+  assert.match(app, /\{agentLabels\.bound && \(/)
+  assert.doesNotMatch(app, /\{agentDraft\.trim\(\) !== agentId && \(/, 'the unbound hint must go through the helper')
+})
