@@ -30,7 +30,8 @@ name: Deploy drift
 # run (a deadlock that ends in a false "slow deploy"), and a red run here would
 # make Railway SKIP the deploy. So this job finishes in seconds and never exits
 # non-zero because of deploy state; its close step is non-fatal too, and the
-# safety-net run's open step is non-fatal for the same reason (see below).
+# safety-net run's open step and unknown-status branch are non-fatal for the
+# same reason (see below).
 #
 # Verifying that a GREEN push actually went live is left to the in-app monitor
 # (server/deployDrift.js: a check every 2 h plus one recheck just after the
@@ -51,13 +52,13 @@ name: Deploy drift
 #
 # A drift is REPORTED, never raised as a CI failure: a red run here would be
 # indistinguishable from the workflow itself being broken. The job only fails on
-# an unexpected error: an unparseable payload (an unknown deploy_drift.status,
-# which fails the safety-net run too),
-# or a failure to file the issue on the CI-FAILURE path, where that deploy is
-# already skipped and a silent miss would hide it. On the safety-net path a
-# failure to file is a warning only: a scheduled or dispatched run's check
-# suite sits on main's tip, and a red one could make Railway skip a deploy
-# that is waiting on it.
+# a failure to file the issue on the CI-FAILURE path, where that deploy is
+# already skipped and a silent miss would hide it. Nothing on the safety-net
+# path turns the run red, because a scheduled or dispatched run's check suite
+# sits on main's tip, and a red one could make Railway skip a deploy that is
+# waiting on it: a failure to file is a warning only, and an unknown
+# deploy_drift.status (a broken server contract) stays loud as an `::error::`
+# annotation plus a run-summary line, but exits 0 and files nothing.
 #
 # Every `gh` call is capped with `timeout`, every `curl` with --connect-timeout
 # and --max-time, so the worst case stays well inside `timeout-minutes`.
@@ -382,9 +383,21 @@ jobs:
               ;;
             *)
               # A field we do not understand is a real bug in this workflow's
-              # contract with the server — fail loudly rather than silently skip.
+              # contract with the server, so it is LOUD: an `::error::`
+              # annotation plus a line in the run summary. But it is NOT a red
+              # run: this step only runs on the safety net (schedule/dispatch),
+              # whose check suite sits on main's tip, and a red one could make
+              # Railway (`checkSuites: true`) skip a deploy waiting on it.
+              # Files nothing, closes nothing.
               echo "::error::unexpected deploy_drift.status '$status'"
-              exit 1
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                printf '%s\n' \
+                  "### Deploy drift: unexpected \`deploy_drift.status\`" \
+                  "" \
+                  "The board's \`/api/health\` reported \`deploy_drift.status\` = \`${status}\`, which this workflow does not understand (expected \`drift\`, \`in_sync\` or \`unknown\`). No issue was filed or closed. Check the server's \`deploy_drift\` contract against \`.github/workflows/deploy-drift.yml\`." \
+                  >> "$GITHUB_STEP_SUMMARY" || echo "::warning::could not write the run summary"
+              fi
+              exit 0
               ;;
           esac
 

@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   loadWorkflow,
   ciWorkflowPath,
@@ -346,9 +348,35 @@ describe('deploy-drift workflow: daily safety net', { skip: !canRunScripts && 'n
     assert.equal(res.env.DRIFT_ACTION, undefined);
   });
 
-  it('fails loudly on a status it does not understand', () => {
-    const res = runStep('health', { FAKE_HEALTH_BODY: body({ status: 'weird' }) });
-    assert.notEqual(res.status, 0);
+  // An unrecognised status is a broken server contract: LOUD (::error::), but
+  // exit 0, because a red safety-net run sits on main's tip and could make
+  // Railway skip a waiting deploy. It files and closes nothing.
+  it('an unrecognised status is an ::error:: annotation, but exit 0 and files nothing', () => {
+    for (const status of ['weird', 'DRIFT', '']) {
+      const res = runStep('health', {
+        FAKE_HEALTH_BODY: body({ status, reason: 'match', running: '3.22.1', latest_tag: '3.22.1' }),
+      });
+      assert.equal(res.status, 0, `'${status}': ${res.stderr}`);
+      assert.equal(res.outputs.status, status);
+      assert.match(res.stdout, new RegExp(`^::error::unexpected deploy_drift\\.status '${status}'$`, 'm'));
+      assert.equal(res.env.DRIFT_ACTION, undefined, `'${status}' must neither open nor close`);
+      assert.deepEqual(res.files, {}, `'${status}' writes no drift-title/body/close`);
+      assert.doesNotMatch(res.log, /^gh /m, `'${status}' makes no gh call`);
+    }
+  });
+
+  it('an unrecognised status is also written to the run summary when one is available', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kanban-drift-summary-'));
+    const summary = join(dir, 'summary.md');
+    writeFileSync(summary, '');
+    const res = runStep('health', { GITHUB_STEP_SUMMARY: summary, FAKE_HEALTH_BODY: body({ status: 'weird' }) });
+    assert.equal(res.status, 0, res.stderr);
+    const text = readFileSync(summary, 'utf8');
+    assert.match(text, /unexpected `deploy_drift\.status`/);
+    assert.match(text, /`weird`/);
+    assert.match(text, /No issue was filed or closed/);
+    // Without a summary file (unset, as in the other tests) it still exits 0.
+    assert.equal(runStep('health', { FAKE_HEALTH_BODY: body({ status: 'weird' }) }).status, 0);
   });
 });
 
