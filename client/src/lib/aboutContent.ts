@@ -98,7 +98,7 @@ export const TRUST_METRICS: TrustMetric[] = [
     detail: 'state machine, leases, auth, persistence',
   },
   {
-    value: '434',
+    value: '437',
     label: 'client tests',
     detail: 'pure logic, theming, responsive contract',
   },

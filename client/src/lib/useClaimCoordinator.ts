@@ -107,9 +107,15 @@ export function useClaimCoordinator({
   const heartbeatPauseRef = useRef<HeartbeatPause | null>(null)
   const backoffRef = useRef<ClaimBackoff | null>(null)
   const bindingEpochRef = useRef(0)
+  // One AbortController per binding: every request a tick makes carries the
+  // signal of the binding it started under (see the loop comment below).
+  const bindingAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     bindingEpochRef.current += 1
+    // Rebinding cancels whatever the previous binding still has in flight.
+    bindingAbortRef.current?.abort()
+    bindingAbortRef.current = new AbortController()
     leaseMsRef.current = undefined
     pauseRef.current = null
     heartbeatPauseRef.current = null
@@ -119,14 +125,14 @@ export function useClaimCoordinator({
   }, [agentId])
 
   useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
     let stop = false
     let timer: ReturnType<typeof setTimeout> | null = null
 
     async function runOnce() {
       const { agentId: who, project, authEpoch } = optionsRef.current
       const bindingEpoch = bindingEpochRef.current
+      bindingAbortRef.current ??= new AbortController()
+      const { signal } = bindingAbortRef.current
       const isCurrent = () => !stop && optionsRef.current.agentId === who && bindingEpochRef.current === bindingEpoch
       const pause = pauseRef.current
       if (pause && (pause.agentId !== who
@@ -251,9 +257,27 @@ export function useClaimCoordinator({
 
     return () => {
       stop = true
-      controller.abort()
+      // Unmount or an interval change: cancel this loop's in-flight request,
+      // and give the next loop (same binding) a fresh, unaborted signal.
+      bindingAbortRef.current?.abort()
+      bindingAbortRef.current = new AbortController()
       if (timer) clearTimeout(timer)
     }
+    // `agentId` is deliberately NOT a dependency. runOnce reads optionsRef,
+    // which every render keeps current, so the loop does not need rebuilding
+    // when the binding changes, and rebuilding it was harmful: a teardown cannot
+    // un-claim a nextClaim the server has already granted, so rebinding from
+    // 'builder-1' to 'builder-2' could let the old agent's claim land on a board
+    // that is no longer watching it; nothing would heartbeat that card and it
+    // sat claimed until the reaper took it back a full TTL later. One stable
+    // loop for the component's life; the next tick simply reads the new binding.
+    //
+    // The rebind path is the [agentId] effect above instead: it bumps the
+    // binding epoch (so isCurrent() discards anything the old binding returns)
+    // and aborts the old binding's AbortController, so its claim/heartbeat
+    // requests stop early rather than running to completion for nothing. The
+    // abort is a resource and publication guard only; like the epoch it cannot
+    // undo a claim the server already processed.
   }, [intervalMs])
 
   return result
