@@ -464,7 +464,11 @@ PORT=4000 HOST=127.0.0.1 npm --prefix server start
   a CI success makes one non-blocking check and closes it only if the live
   version is already >= `server/package.json` at that commit, and a daily
   safety-net run closes it only on `reason` `match`/`running_ahead` with live
-  >= `main`'s version and `main`'s tip CI green.
+  >= `main`'s version and `main`'s tip CI green. Closing covers EVERY open
+  `Deploy drift:` issue and is never fatal. Failing to file the issue fails
+  the run only on the CI-failure path; on the safety-net path it is a warning
+  with exit 0, because that run's check suite sits on `main`'s tip and a red
+  one could make Railway skip a waiting deploy.
 - **`railway.json`**: builder `RAILPACK`; build
   `npm ci --prefix client && npm run build --prefix client && npm ci --prefix server`;
   start **`node server/server.js`**; healthcheck `/api/health` (120 s);
