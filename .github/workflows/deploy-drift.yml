@@ -51,7 +51,8 @@ name: Deploy drift
 #
 # A drift is REPORTED, never raised as a CI failure: a red run here would be
 # indistinguishable from the workflow itself being broken. The job only fails on
-# an unexpected error: an unparseable payload (an unknown deploy_drift.status),
+# an unexpected error: an unparseable payload (an unknown deploy_drift.status,
+# which fails the safety-net run too),
 # or a failure to file the issue on the CI-FAILURE path, where that deploy is
 # already skipped and a silent miss would hide it. On the safety-net path a
 # failure to file is a warning only: a scheduled or dispatched run's check
@@ -431,7 +432,7 @@ jobs:
             exit 0
           fi
           if [ "${DRIFT_MODE:-}" = "safety_net" ]; then
-            echo "::warning::could not open or update the drift issue (exit $rc). Safety-net run: non-fatal, so this run's check suite cannot make Railway skip a waiting deploy."
+            echo "::warning::could not open or update the drift issue (exit $rc). Safety-net run: non-fatal, so a filing failure cannot turn this run's check suite red and make Railway skip a waiting deploy."
             exit 0
           fi
           echo "::error::could not open or update the drift issue (exit $rc, mode '${DRIFT_MODE:-unset}'). The deploy is skipped and nothing records it."
