@@ -218,6 +218,7 @@ export {
   onSettings,
   settingsListenerCount,
   emitSettings,
+  emitTaskSignal,
 } from './store/listeners.js';
 export {
   getProjectSummaries,
@@ -230,6 +231,13 @@ export {
   getMaxLeaseMs,
   getProgressStallMs,
   getStageStallMs,
+  stallWindowMsFor,
+  stallDeadlineMsFor,
+  withStallFields,
+  withStallFieldsAll,
+  stallWarningAtMsFor,
+  resetStallWarnings,
+  STALL_WARNING_FRACTION,
   leaseWindowFor,
   isReaperEnabled,
   reclaimTask,

@@ -46,7 +46,7 @@ const DESCRIPTIONS = {
   'KANBAN_MAX_SSE_STREAMS_PER_IP': 'Cap on concurrent SSE connections per client IP (default 20; negative disables; still bounded by the global cap). Keys on req.ip, so set KANBAN_TRUST_PROXY correctly behind a proxy',
   'KANBAN_AGENT_HARNESSES': 'Comma-separated allowlist for the X-Agent-Harness header (v3.22.0; lowercase names). Unset/blank = claude,codex,agy,hermes,devin,pi,opencode. A mutation declaring a harness outside the list gets a plain 400 listing the allowed values (not an auth failure); reads ignore the header. A KANBAN_PROJECT_TOKENS "harness" binding is format-checked at parse time and allowlist-checked per request (an unlisted bound harness gets the same 400 for that credential only), so editing this list never makes the token map malformed',
   'KANBAN_REQUIRE_BOUND_CREDENTIALS': 'Set to "1" to reject writes (403) from credentials with no agent_id binding (legacy string tokens, {token} entries, KANBAN_AUTH_TOKEN); admin and bound credentials are unaffected. Default off; a startup warning counts unbound credentials either way',
-  'KANBAN_NOTIFY_EVENTS': 'Comma-separated reclaim reasons that trigger an alert',
+  'KANBAN_NOTIFY_EVENTS': 'Comma-separated reclaim reasons (plus stall_warning) that trigger an alert',
   'KANBAN_NOTIFY_INCLUDE_DESC': 'Set falsy to omit the task description from alerts',
   'KANBAN_NOTIFY_MIN_INTERVAL_MS': 'Minimum gap between outbound notifications',
   'KANBAN_NOTIFY_PROJECTS': 'Comma-separated allow-list of projects that notify',

@@ -20,12 +20,14 @@
  *     to the board, and scrubbed out of any error we log.
  */
 
-import { onDiff } from './store.js';
+import { onDiff, stallDeadlineMsFor, stallWindowMsFor } from './store.js';
 
 export const DEFAULT_BOARD_URL = 'https://agent-kanban.riazrahaman.com';
 // progress_stalled is the loudest signal of a wedged worker — it belongs in
 // the default alert set (deep-review: previously it was silently swallowed).
-export const DEFAULT_EVENTS = ['lease_expired', 'orphan_normalized', 'progress_stalled'];
+// stall_warning (not a reclaim) is the early signal: the reaper emits it once
+// per task per window at 80% of the stall window, before progress_stalled fires.
+export const DEFAULT_EVENTS = ['lease_expired', 'orphan_normalized', 'progress_stalled', 'stall_warning'];
 export const TELEGRAM_TEXT_LIMIT = 4096;
 export const DESCRIPTION_LIMIT = 300;
 const SEND_TIMEOUT_MS = 5000;
@@ -316,6 +318,43 @@ export function formatReclaimMessage(event, cfg = notifierConfig(), opts = {}) {
   return text;
 }
 
+/**
+ * Render the Telegram message for one `stall_warning` event: the task is still
+ * held and has NOT been reclaimed yet, so this names the deadline instead.
+ */
+export function formatStallWarningMessage(event, cfg = notifierConfig(), opts = {}) {
+  // The sweep stamps the event with its own clock; prefer it so "in ~Nm" is
+  // relative to when the warning was decided, not when the queue drained.
+  const now = typeof opts.now === 'number' ? opts.now : (Number.isFinite(event.ts) ? event.ts : Date.now());
+  const task = event.task || {};
+  const project = task.project || event.project || '?';
+  const deadlineMs = stallDeadlineMsFor(task);
+  const windowMs = stallWindowMsFor(task);
+  const deadlineIso = deadlineMs === null ? null : new Date(deadlineMs).toISOString();
+  const minutesLeft = deadlineMs === null ? null : Math.max(0, Math.round((deadlineMs - now) / 60000));
+  const lastProgress = fmtUtc(task.last_progress_at);
+  const progressAgo = ago(task.last_progress_at, now);
+  const rows = [
+    `\u26a0\ufe0f <b>Task stalling: no progress</b>`,
+    '',
+    line('Project', `<b>${safe(project)}</b>`),
+    line('Task', `<b>${safe(task.id)}</b>`),
+    line('Title', safe(truncate(decodeStored(task.title), 500))),
+    line('Status', safe(task.status)),
+    line('Held by', task.assigned_agent ? safe(task.assigned_agent) : null),
+    line('Last progress', lastProgress ? `${htmlEscape(lastProgress)}${progressAgo ? ` (${htmlEscape(progressAgo)})` : ''}` : null),
+    line('Reclaim at', deadlineIso
+      ? `${htmlEscape(fmtUtc(deadlineIso))}${minutesLeft !== null ? ` (in ~${minutesLeft}m)` : ''}`
+      : null),
+    line('Stall window', Number.isFinite(windowMs) ? `${Math.round(windowMs / 60000)}m` : null),
+    '',
+    'Heartbeats are not progress: post a log or PATCH the task to reset the clock.',
+    '',
+    `<b>Board:</b> ${htmlEscape(`${cfg.boardUrl}/?project=${encodeURIComponent(project)}`)}`,
+  ].filter((r) => r !== null);
+  return truncate(rows.join('\n'), TELEGRAM_TEXT_LIMIT);
+}
+
 // ============================================================================
 // Transport
 // ============================================================================
@@ -382,7 +421,7 @@ function createSender(cfg, { fetchImpl, sleep }) {
         // Positive delivery proof for operators grepping the deploy log. The
         // message body is NOT logged (it can carry task detail, and the URL
         // carries the secret) — only that a send succeeded.
-        console.log('[kanban notify] delivered 1 reclaim alert to telegram');
+        console.log('[kanban notify] delivered 1 alert to telegram');
       })
       .catch((err) => {
         // Never rethrow: a delivery failure must not reach the mutation path.
@@ -397,8 +436,13 @@ function createSender(cfg, { fetchImpl, sleep }) {
  */
 export function shouldNotify(event, cfg = notifierConfig()) {
   if (!cfg.enabled) return false;
-  if (!event || event.kind !== 'reclaimed') return false;
-  if (cfg.events && cfg.events.size && !cfg.events.has(event.reason)) return false;
+  if (!event) return false;
+  // A reclaim is filtered by its reason; a stall warning by its own name.
+  let key;
+  if (event.kind === 'reclaimed') key = event.reason;
+  else if (event.kind === 'stall_warning') key = 'stall_warning';
+  else return false;
+  if (cfg.events && cfg.events.size && !cfg.events.has(key)) return false;
   if (cfg.projects && cfg.projects.size && !cfg.projects.has(event.project)) return false;
   return true;
 }
@@ -437,7 +481,9 @@ export function startNotifier({
   const unsubscribe = onDiff((event) => {
     try {
       if (!shouldNotify(event, cfg)) return;
-      enqueue(formatReclaimMessage(event, cfg, { now }));
+      enqueue(event.kind === 'stall_warning'
+        ? formatStallWarningMessage(event, cfg, { now })
+        : formatReclaimMessage(event, cfg, { now }));
     } catch (err) {
       console.error('[kanban notify] dispatch failed:', scrub(err && err.message, cfg));
     }

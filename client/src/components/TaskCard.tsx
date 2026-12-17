@@ -8,6 +8,8 @@ import { harnessChipLabel, harnessChipTitle } from '../lib/harness'
 import { decodeStored } from '../sanitize'
 import { normalizePriority, priorityBadgeClass } from '../priority'
 import { LOCKED_HINT, isDetailsLocked } from '../lib/detailLock'
+import { reclaimBadge, stallCountdown, type StallTone } from '../lib/stall'
+import { useNow } from '../lib/useNow'
 
 type Props = {
   task: Task
@@ -32,6 +34,35 @@ function areEqual(prev: Props, next: Props): boolean {
   )
 }
 
+// Static class strings (the Tailwind JIT cannot see interpolated borders).
+const STALL_TONE_CLASS: Record<StallTone, string> = {
+  ok: 'border border-line bg-surface text-muted',
+  warn: 'border border-warn bg-warn-bg text-warn',
+  stalled: 'border border-fail bg-fail-bg text-fail',
+}
+
+/**
+ * v3.25.0: "stalls in 12m" on IN_PROGRESS/PLANNING cards. Its own component so
+ * only this chip subscribes to the shared coarse clock; the memoised card
+ * still re-renders on version alone. Heartbeats do not move the deadline, so
+ * it shows whether or not a lease is live.
+ */
+function StallChip({ task }: { task: Task }) {
+  const now = useNow()
+  const stall = stallCountdown(task, now)
+  if (!stall) return null
+  return (
+    <span
+      data-testid="stall-countdown"
+      data-stall-tone={stall.tone}
+      className={`shrink-0 px-1 py-0.5 font-mono text-[10px] tabular-nums ${STALL_TONE_CLASS[stall.tone]}`}
+      title={stall.title}
+    >
+      {stall.label}
+    </span>
+  )
+}
+
 function TaskCard({
   task,
   onOpen,
@@ -44,6 +75,9 @@ function TaskCard({
   const locked = isDetailsLocked(task)
   // v3.22.0: "codex · builder" from last_actor; null (no chip) on older cards.
   const harnessChip = harnessChipLabel(task)
+  // v3.25.0: the reaper's reclaims, on the card (not only in Portfolio).
+  const reclaim = reclaimBadge(task)
+  const stallChecked = task.stall_deadline_at != null
 
   return (
     <div
@@ -134,6 +168,16 @@ function TaskCard({
         )}
 
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {stallChecked && <StallChip task={task} />}
+          {reclaim && (
+            <span
+              data-testid="reclaim-badge"
+              className="shrink-0 border border-warn bg-warn-bg px-1 py-0.5 font-mono text-[10px] tabular-nums text-warn"
+              title={reclaim.title}
+            >
+              {reclaim.label}
+            </span>
+          )}
           {showProject && task.project && (
             <span
               className="max-w-full min-w-0 truncate border border-line bg-muted-bg px-1 py-0.5 font-mono text-[10px] text-muted"

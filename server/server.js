@@ -3,7 +3,7 @@ import compression from 'compression';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { loadStore, onChange, onDiff, onSettings, getSettings, getTasks, getProjectSummaries, startReaper, stopReaper, isReaperEnabled, startBackup, stopBackup } from './store.js';
+import { loadStore, onChange, onDiff, onSettings, getSettings, getTasks, getProjectSummaries, startReaper, stopReaper, isReaperEnabled, startBackup, stopBackup, withStallFields } from './store.js';
 import { startNotifier, stopNotifier, notifierConfig } from './notifier.js';
 import { startTelegramBackup, stopTelegramBackup } from './telegramBackup.js';
 import { startDeployDrift, stopDeployDrift } from './deployDrift.js';
@@ -118,8 +118,10 @@ const diffFrameCache = new WeakMap();
 function diffWireFrame(evt) {
   let frame = diffFrameCache.get(evt);
   if (frame === undefined) {
-    const { prev: _prev, ...wire } = evt;
-    frame = `event: task.${evt.kind}\ndata: ${JSON.stringify(wire)}\n\n`;
+    const { prev: _prev, task, ...wire } = evt;
+    // stall_deadline_at / stall_window_ms ride on every task frame, exactly as
+    // on the REST task body (store/leases.js withStallFields).
+    frame = `event: task.${evt.kind}\ndata: ${JSON.stringify({ ...wire, task: withStallFields(task) })}\n\n`;
     diffFrameCache.set(evt, frame);
   }
   return frame;
@@ -132,7 +134,7 @@ function redactedDiffWireFrame(evt) {
   let frame = redactedDiffFrameCache.get(evt);
   if (frame === undefined) {
     const { prev: _prev, task, ...wire } = evt;
-    frame = `event: task.${evt.kind}\ndata: ${JSON.stringify({ ...wire, task: redactTaskDetails(task) })}\n\n`;
+    frame = `event: task.${evt.kind}\ndata: ${JSON.stringify({ ...wire, task: redactTaskDetails(withStallFields(task)) })}\n\n`;
     redactedDiffFrameCache.set(evt, frame);
   }
   return frame;
@@ -471,7 +473,7 @@ export function createApp(opts = {}) {
     const detailAccess = req.caller?.detailAccess !== false;
     const detailUntil = Number.isInteger(req.caller?.detailUntil) ? req.caller.detailUntil : null;
     const detailsOpen = () => detailAccess && (detailUntil === null || Date.now() < detailUntil);
-    const shapeTasks = (list) => (detailsOpen() ? list : list.map(redactTaskDetails));
+    const shapeTasks = (list) => (detailsOpen() ? list.map(withStallFields) : list.map((t) => redactTaskDetails(withStallFields(t))));
 
     // SEC-05: cap concurrent SSE streams BEFORE setting headers.
     const cap = maxSseStreams();
