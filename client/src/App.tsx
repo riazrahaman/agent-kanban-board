@@ -46,7 +46,12 @@ import BugReportDialog from './components/BugReportDialog'
 import HeaderHelp from './components/HeaderHelp'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useClaimCoordinator } from './lib/useClaimCoordinator'
-import { hasCurrentBoardSnapshot, type BoardStreamSnapshot } from './lib/boardStream'
+import {
+  coordinatorStreamFlags,
+  createBoardStreamHandlers,
+  formatClaimHeaderSummary,
+  type BoardStreamSnapshot,
+} from './lib/boardStream'
 import { useVisitCount } from './lib/useVisitCount'
 import { bindableAgentId, canonicalAgentId, readStoredToken, writeStoredToken } from './lib/authToken'
 import { boardDetailsLocked, colourRefusedMessage, isDetailsLocked, lockIndicator, openKeyFor, readStoredUnlock, UNRECOGNISED_NOTE, writeStoredUnlock, type DetailStatus, type StoredUnlock } from './lib/detailLock'
@@ -83,6 +88,7 @@ export default function App() {
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [streamSnapshot, setStreamSnapshot] = useState<BoardStreamSnapshot | null>(null)
+    const [streamError, setStreamError] = useState<string | null>(null)
 
      // §2.10: which board is shown, and whether we are on the portfolio view.
     const [project, setProject] = useState<string>(initialProject)
@@ -289,13 +295,14 @@ export default function App() {
     // task stream. Pure decisions live in lib/claimCoordinator.ts.
     // Scoped to the visible board: an agent bound while viewing one project
     // should claim from that project, not from the whole portfolio.
+    const streamFlags = coordinatorStreamFlags(loading, streamSnapshot, project, authEpoch)
     const coordinator = useClaimCoordinator({
       agentId: agentId || null,
       tasks,
-      ready: !loading,
+      ready: streamFlags.ready,
       authEpoch,
       projects: project ? [project] : undefined,
-      streamUp: hasCurrentBoardSnapshot(streamSnapshot, project, authEpoch),
+      streamUp: streamFlags.streamUp,
        })
 
     // v2.17.0 (theme-auto): tri-state — 'auto' follows the OS preference and
@@ -352,6 +359,7 @@ export default function App() {
     setLoading(true)
     setError(null)
     setStreamSnapshot(null)
+    setStreamError(null)
 
     // Apply a single diff event to the local tasks array by upsert.
     // Match on project + id; on removed/archived, drop it.
@@ -381,18 +389,21 @@ export default function App() {
       if (!cancelled && s?.column_colors) applyServerColors(s.column_colors as ColumnColors)
     }
 
+    const { onTasks, onConnectionChange, onError } = createBoardStreamHandlers({
+      project,
+      authEpoch,
+      isCancelled: () => cancelled,
+      setTasks,
+      setLoading,
+      setStreamSnapshot,
+      setStreamError,
+    })
+
     const unsubscribe = subscribeToBoard(applyDiff, applySettings, {
       project: scope,
-      onTasks: (fresh) => {
-        if (cancelled) return
-        setTasks(fresh)
-        setLoading(false)
-        setStreamSnapshot({ project, authEpoch })
-      },
-      onConnectionChange: (up) => {
-        // The socket can open before the new subscription has sent its snapshot.
-        if (!cancelled && !up) setStreamSnapshot(null)
-      },
+      onTasks,
+      onConnectionChange,
+      onError,
     })
 
     return () => {
@@ -1082,15 +1093,17 @@ export default function App() {
               unbound · press enter
              </span>
            )}
-           {agentId && agentDraft.trim() === agentId && (
-             <span
-               className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-muted lg:inline"
-               title={`claim: ${coordinator.lastClaimedId ?? '—'}${coordinator.lastError ? ` · ${coordinator.lastError}` : ''}`}
-             >
-              claim: {coordinator.lastClaimedId ?? '—'}
-               {coordinator.lastError ? ` · ${coordinator.lastError}` : ''}
-             </span>
-           )}
+           {agentId && agentDraft.trim() === agentId && (() => {
+             const claimSummary = formatClaimHeaderSummary(coordinator, streamError)
+             return (
+               <span
+                 className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-muted lg:inline"
+                 title={`claim: ${claimSummary}`}
+               >
+                 claim: {claimSummary}
+               </span>
+             )
+           })()}
            {/* The ONE task count on desktop, first in the identity group. It
                is filter-aware ("X of Y tasks") and reads the same on every
                view, so row 1 does not shift between Board and About; the

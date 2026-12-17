@@ -9,6 +9,7 @@ import {
   heartbeatTargets,
   isClaimBackoffError,
   isLostLeaseError,
+  leaseKey,
   observedLeaseWindowMs,
   pruneDroppedLeases,
   reconcileHeldLeases,
@@ -166,6 +167,13 @@ export function useClaimCoordinator({
           if (!isCurrent()) return
           beat += 1
           heldRef.current = recordHeldLease(heldRef.current, renewed, who, Date.now(), leaseMsRef.current)
+          // Renewed, but no longer an active claim (moved to DONE/READY by a
+          // privileged caller): the lease was released above, and the stream's
+          // older copy, which still reads as ours (and is all there is while the
+          // stream is down), must not be picked up again on the next tick.
+          if (renewed && !heldRef.current.has(leaseKey(task.project, task.id))) {
+            droppedRef.current = recordDroppedLease(droppedRef.current, task.project, task.id, renewed.version)
+          }
         } catch (err) {
           if (!isCurrent()) return
           if (isAbortError(err)) continue
@@ -242,11 +250,22 @@ export function useClaimCoordinator({
       }
 
       if (!isCurrent()) return
-      setResult((previous) => ({
-        lastHeartbeatCount: beat,
-        lastClaimedId: claimedId ?? previous.lastClaimedId,
-        lastError: [claimError, heartbeatError].filter(Boolean).join(' · ') || null,
-      }))
+      setResult((previous) => {
+        const nextClaimedId = claimedId ?? previous.lastClaimedId
+        const nextError = [claimError, heartbeatError].filter(Boolean).join(' · ') || null
+        if (
+          previous.lastHeartbeatCount === beat
+          && previous.lastClaimedId === nextClaimedId
+          && previous.lastError === nextError
+        ) {
+          return previous
+        }
+        return {
+          lastHeartbeatCount: beat,
+          lastClaimedId: nextClaimedId,
+          lastError: nextError,
+        }
+      })
     }
 
     async function loop() {

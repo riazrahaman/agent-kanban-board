@@ -121,6 +121,7 @@ The server and client are configured via environment variables.
 | `KANBAN_MIN_LEASE_MS` | `60000` | Lower bound a requested `lease_ms` is clamped to (1 min). |
 | `KANBAN_MAX_LEASE_MS` | `7200000` | Upper bound a requested `lease_ms` is clamped to (2 h). |
 | `KANBAN_HOLDER_WRITE_RENEWS_ALL` | `1` | When on, a holder's log/PATCH/claim also re-arms all its other held leases. |
+| `KANBAN_MAX_CLAIMS_PER_AGENT` | `0` *(unset = unlimited)* | Maximum active claims one agent may hold at once across all projects (privileged roles exempt; exceeding returns `409 claim_limit`). Set `KANBAN_MAX_CLAIMS_PER_AGENT=1` when using browser-bound agents (§5.9) so a page reload in another project cannot claim a second card while an earlier lease is still live. |
 | `KANBAN_ORPHAN_GRACE_MS` | `300000` | Grace before an ownerless ACTIVE task is normalized to READY. Decoupled from the claim TTL. Anchored on `updated`; any later write resets it. `0` reaps immediately. |
 | `KANBAN_REAP_ENABLED` / `KANBAN_REAP_INTERVAL_MS` | `true` / `30000` | Lease reaper switch and interval. An interval `<= 0` disables the reaper (no timer is scheduled) and `GET /api/health` reports `status: "degraded"` instead of `ok`. |
 | `KANBAN_BACKUP_ENABLED` / `KANBAN_BACKUP_INTERVAL_MS` / `KANBAN_BACKUP_KEEP` | `off` (enabled by default in `render.yaml` since v2.5.5) | Periodic snapshot of task data into `backups/`, rotated to a bounded count. Status is surfaced in the `backup` block of `GET /api/health`; restore with `scripts/restore-backup.mjs` per `docs/RESTORE.md`. |
@@ -532,6 +533,15 @@ When the operator has configured the feature, there are two entry points, both o
 The dialog is titled **Report a Bug/Request a feature** and suits either: a bug (what you expected, what happened, steps to reproduce) or a feature request (what you want and why). Pressing **Send** delivers it **privately to the board owner on Telegram**, as one message from the board's existing Telegram bot; no account, no attachments, and no contact field is collected, and nothing is published: a report creates neither a board card nor a GitHub issue (before this change reports became public GitHub issues labelled `user-report`). The dialog says so: "Sent privately to the board owner on Telegram. Do not include passwords, tokens or personal data." The message carries the title, the description, the board version, the browser viewport and user agent (and the board URL when `KANBAN_BOARD_URL` is set), never the visitor's IP address.
 
 The entry point only renders once `GET /api/bug-reports/config` reports `{"enabled":true}` — it is off by default and invisible until an operator sets `TURNSTILE_SECRET` and `TURNSTILE_SITE_KEY` and the board bot resolves: `KANBAN_TELEGRAM_BOT_TOKEN` (the same bot as the reclaim alerts) plus a chat id, `KANBAN_REPORT_TELEGRAM_CHAT_ID` when set (a dedicated channel or chat), else `KANBAN_TELEGRAM_CHAT_ID`. The bot must be allowed to post in that chat: for a channel, add it as an administrator with permission to post messages. `KANBAN_REPORT_GITHUB_TOKEN`, `KANBAN_REPORT_REPO` and `KANBAN_REPORT_GITHUB_API_URL` are no longer read. See the README's "Enabling Report-a-bug" section for the full environment-variable reference, the Cloudflare test keys, and how to verify a deployment is live.
+
+### 5.9 Browser-Bound Agent Claiming & Held Leases
+
+Binding an Agent ID in the header input (with a valid API token) enables the browser's client-side claim coordinator (`useClaimCoordinator.ts`). While the tab remains open, the coordinator heartbeats its held leases across project switches and SSE reconnects, and automatically claims eligible `READY` cards in the currently selected project when idle.
+
+> [!WARNING]
+> **Held leases are memory-only across page reloads.** The browser coordinator tracks active leases in React state/refs rather than `localStorage`. If you bind an Agent ID, claim a card in Project A, and then reload the page while viewing Project B (so Project A's card is absent from the initial board snapshot), the reloaded browser session no longer knows about the lease in Project A. When `KANBAN_MAX_CLAIMS_PER_AGENT` is unset (`0`), the browser can auto-claim a second card in Project B, leaving the first card in Project A unrenewed until the server reaper reclaims it back to `READY`.
+>
+> **Mitigation:** Set `KANBAN_MAX_CLAIMS_PER_AGENT=1` on the server whenever browsers bind to non-privileged agent IDs. The server enforces that cap across all projects and across browser reloads, rejecting a second concurrent claim with `409 claim_limit` until the first card is released or completed.
 
 ---
 
