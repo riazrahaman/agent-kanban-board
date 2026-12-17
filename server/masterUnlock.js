@@ -485,6 +485,9 @@ export const SUMMARY_TASK_FIELDS = Object.freeze([
   'milestone', 'depends_on', 'issues', 'round', 'version',
   'created_at', 'completed_at', 'archived_at', 'deleted_at', 'updated',
   'claim_expires_at', 'claim_lease_ms', 'last_progress_at', 'reclaim_count',
+  // Derived lease-clock fields (store/leases.js withStallFields): timing only,
+  // no prose, so a summary reader can still render the stall countdown.
+  'stall_deadline_at', 'stall_window_ms',
 ]);
 
 /** Metadata keys the card face renders (the estimate chip). */

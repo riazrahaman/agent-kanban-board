@@ -73,6 +73,32 @@ export function emitAudit(entry) {
   } catch {/* ignore */}
 }
 
+// Fan one event out to every diff listener (SSE, notifier, webhooks) and the
+// audit bus. Shared by the diff walk below and by emitTaskSignal.
+function deliverEvent(event) {
+  for (const l of [...diffListeners]) {
+    try { l(event); } catch (err) {
+      logError('diff', 'listener error', { error: err });
+    }
+  }
+  emitAudit({
+    ts: new Date(event.ts).toISOString(), kind: event.kind,
+    project: event.project, task: event.task, prev: event.prev || null,
+    actor: event.actor, reason: event.reason,
+  });
+}
+
+/**
+ * Emit a semantic event about a task that did NOT change (today only the
+ * reaper's `stall_warning`). It travels the same channel as a reclaim (diff
+ * listeners: SSE `task.<kind>`, the Telegram notifier, webhooks; plus the audit
+ * bus) but is deliberately NOT a mutation: no snapshot listeners, no
+ * mutation-serial bump, and the diff baseline (prevTaskMap) is untouched.
+ */
+export function emitTaskSignal({ kind, task, actor = 'system', reason = null, ts = Date.now() }) {
+  deliverEvent({ kind, task, prev: null, project: task?.project, actor, reason, ts });
+}
+
 // Dispatch structured diff events computed from the previous vs current task
 // map. `opts.semantic` is a Map of `${project}/${id}` -> { kind, reason, actor }
 // used to override the inferred kind for a specific mutated task (e.g. a claim
@@ -91,21 +117,11 @@ function dispatchDiffEvents({ actor = 'user', reason = null, semantic = null } =
   const tsMs = Date.now();
 
   const fire = (key, kind, task, prev, evActor, evReason) => {
-    const event = {
+    deliverEvent({
       kind, task, prev: prev || null, project: task?.project,
       actor: evActor || actor, reason: evReason ?? reason, ts: tsMs,
-      };
-    for (const l of [...diffListeners]) {
-      try { l(event); } catch (err) {
-        logError('diff', 'listener error', { error: err });
-        }
-      }
-    emitAudit({
-      ts: new Date(tsMs).toISOString(), kind,
-      project: task?.project, task, prev: prev || null,
-      actor: evActor || actor, reason: evReason ?? reason,
-      });
-   };
+    });
+  };
 
     // Removed: present previously, gone now. The archive sweep drops rows from
     // the live set, so an archived task lands here — a semantic override is the
