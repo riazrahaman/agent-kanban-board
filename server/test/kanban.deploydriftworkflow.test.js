@@ -12,6 +12,7 @@ import {
   runStep,
   bashSyntaxError,
   hasTool,
+  parseFileCommands,
 } from './support/workflowStep.js';
 
 // v3.23.0 - .github/workflows/deploy-drift.yml is EVENT-DRIVEN.
@@ -122,6 +123,18 @@ describe('deploy-drift workflow: trigger contract', () => {
     assert.equal(stepById('health').if, "steps.trigger.outputs.mode == 'safety_net'");
     assert.equal(ifs.filter((c) => c.includes("env.DRIFT_ACTION == 'open'")).length, 1);
     assert.equal(ifs.filter((c) => c.includes("env.DRIFT_ACTION == 'close'")).length, 1);
+  });
+
+  it('the test harness rejects $GITHUB_OUTPUT / $GITHUB_ENV lines the runner would reject', () => {
+    assert.deepEqual(parseFileCommands('a=1\nb=x=y\n\nc<<EOF\nline 1\nline 2\nEOF\nd=\n'), {
+      a: '1',
+      b: 'x=y',
+      c: 'line 1\nline 2',
+      d: '',
+    });
+    for (const bad of ['status=in_sync\n::add-mask::x\n', 'status={\n  "a": 1\n}\n', '=x\n', 'c<<EOF\nnever closed\n', 'c<<\n']) {
+      assert.throws(() => parseFileCommands(bad), /Invalid format|heredoc/, JSON.stringify(bad));
+    }
   });
 
   it('never interpolates ${{ }} inside a script, and every script parses under bash -n', () => {
@@ -241,6 +254,25 @@ describe('deploy-drift workflow: CI passed on main', { skip: !canRunScripts && '
     const res = runStep('deploy', ev({ FAKE_HEALTH_BODY: JSON.stringify({ ok: true }) }));
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.env.DRIFT_ACTION, undefined);
+  });
+
+  // This step runs inside the check suite Railway waits on: a multi-line or
+  // non-string `.version` must not write a line the runner rejects (which
+  // would fail the step after the script exited 0).
+  it('a hostile or non-JSON live payload writes only safe outputs and never closes', () => {
+    const bodies = {
+      'object version': JSON.stringify({ version: { major: 3 } }),
+      'multi-line version': JSON.stringify({ version: '3.23.0\n::add-mask::x' }),
+      'percent-encoded newline': JSON.stringify({ version: '3.23.0%0A::set-output name=x::y' }),
+      'html page': '<html><body>502 Bad Gateway</body></html>',
+    };
+    for (const [name, body] of Object.entries(bodies)) {
+      const res = runStep('deploy', ev({ FAKE_HEALTH_BODY: body }));
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      assert.match(res.outputs.running, /^[A-Za-z0-9_.:+-]{0,64}$/, name);
+      assert.equal(res.env.DRIFT_ACTION, undefined, `${name} must not close`);
+      assert.doesNotMatch(res.stdout, /^::(add-mask|set-output)/m, name);
+    }
   });
 });
 
@@ -377,6 +409,103 @@ describe('deploy-drift workflow: daily safety net', { skip: !canRunScripts && 'n
     assert.match(text, /No issue was filed or closed/);
     // Without a summary file (unset, as in the other tests) it still exits 0.
     assert.equal(runStep('health', { FAKE_HEALTH_BODY: body({ status: 'weird' }) }).status, 0);
+  });
+
+  const summaryFile = () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'kanban-drift-summary-')), 'summary.md');
+    writeFileSync(path, '');
+    return path;
+  };
+  const SAFE_TOKEN = /^[A-Za-z0-9_.:+-]{0,64}$/;
+
+  // A status the server should never send must not break out of the single
+  // `key=value` line in $GITHUB_OUTPUT (the runner would fail the step AFTER
+  // the script exited 0), inject a workflow command, or break the summary.
+  // runStep's strict parser throws on any line the runner would reject.
+  it('a hostile status (object, newline, %0A, ::cmd, markdown, oversize) is one safe token, exit 0, nothing filed', () => {
+    const statuses = {
+      object: { a: 1, b: [1, 2] },
+      newline: 'in_sync\n::add-mask::secret',
+      'percent-encoded newline': 'x%0A::add-mask::y',
+      'workflow command': '::set-output name=status::drift',
+      markdown: '`](https://evil.example) **bold** <b>x</b>',
+      oversize: 'a'.repeat(200),
+    };
+    for (const [name, status] of Object.entries(statuses)) {
+      const summary = summaryFile();
+      const res = runStep('health', {
+        GITHUB_STEP_SUMMARY: summary,
+        FAKE_HEALTH_BODY: body({ status, reason: 'match', running: '3.22.1', latest_tag: '3.22.1' }),
+      });
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      for (const line of res.outputRaw.split('\n').filter(Boolean)) {
+        assert.match(line, /^[a-z_]+=[A-Za-z0-9_.:+-]*$/, `${name}: bad $GITHUB_OUTPUT line ${JSON.stringify(line)}`);
+      }
+      assert.match(res.outputs.status, SAFE_TOKEN, name);
+      assert.doesNotMatch(res.stdout, /^::(add-mask|set-output)/m, `${name} must not inject a workflow command`);
+      const errors = res.stdout.split('\n').filter((l) => l.startsWith('::error::'));
+      assert.deepEqual(errors, [`::error::unexpected deploy_drift.status '${res.outputs.status}'`], name);
+      assert.doesNotMatch(errors[0], /%/, `${name}: the runner decodes %0A in annotations`);
+      assert.equal(res.env.DRIFT_ACTION, undefined, name);
+      assert.deepEqual(res.files, {}, name);
+      assert.doesNotMatch(res.log, /^gh /m, name);
+      const text = readFileSync(summary, 'utf8');
+      assert.ok(text.includes(`\`${res.outputs.status}\``), `${name}: the status sits inside one code span`);
+      assert.doesNotMatch(text, /evil\.example\)|\*\*bold\*\*|<b>|add-mask::secret\n/, name);
+    }
+    assert.equal(
+      runStep('health', { FAKE_HEALTH_BODY: body({ status: statuses.oversize }) }).outputs.status.length,
+      64,
+      'capped at 64 characters',
+    );
+  });
+
+  it('hostile running/latest/since values cannot break the drift issue title or the outputs', () => {
+    const res = runStep('health', {
+      FAKE_HEALTH_BODY: body({
+        status: 'drift',
+        running: '3.22.1\n::add-mask::x',
+        latest_tag: '`v9`](https://evil.example)',
+        drift_since: { at: 1 },
+        checked_at: 'x%0Ay',
+      }),
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.env.DRIFT_ACTION, 'open');
+    assert.match(res.files['drift-title'], /^Deploy drift: live v[A-Za-z0-9_.:+-]+, latest tag v[A-Za-z0-9_.:+-]+$/);
+    for (const key of ['running', 'latest', 'since', 'checked']) assert.match(res.outputs[key], SAFE_TOKEN, key);
+    assert.doesNotMatch(res.stdout, /^::add-mask/m);
+  });
+
+  // A 200 whose body is not a JSON object (an edge/proxy HTML page, an empty
+  // body) used to fail jq under `set -euo pipefail` and turn the safety-net
+  // run red. It is LOUD but exit 0, the body is never echoed, nothing is filed.
+  it('a 200 that is not a JSON object is an ::error::, exit 0, files nothing, and is never echoed', () => {
+    const bodies = {
+      html: '<html><body>502 Bad Gateway SECRETBODY</body></html>',
+      empty: '',
+      truncated: '{"deploy_drift": {"status": "dri',
+      array: '[1,2]',
+      string: '"in_sync"',
+      null: 'null',
+    };
+    for (const [name, raw] of Object.entries(bodies)) {
+      const summary = summaryFile();
+      const res = runStep('health', { GITHUB_STEP_SUMMARY: summary, FAKE_HEALTH_BODY: raw });
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      assert.equal(res.outputs.status, 'unparseable', name);
+      assert.match(res.stdout, /^::error::\S+ answered, but not with a JSON object; no drift verdict this run$/m, name);
+      assert.doesNotMatch(res.stdout + res.stderr, /SECRETBODY/, `${name}: the body is never echoed`);
+      assert.equal(res.env.DRIFT_ACTION, undefined, name);
+      assert.deepEqual(res.files, {}, name);
+      assert.doesNotMatch(res.log, /^gh /m, name);
+      assert.match(readFileSync(summary, 'utf8'), /unparseable `\/api\/health` response/, name);
+    }
+    // An object of the wrong shape is not unparseable: its fields read as unknown.
+    const shape = runStep('health', { FAKE_HEALTH_BODY: JSON.stringify({ deploy_drift: 'broken' }) });
+    assert.equal(shape.status, 0, shape.stderr);
+    assert.equal(shape.outputs.status, 'unknown');
+    assert.equal(shape.env.DRIFT_ACTION, undefined);
   });
 });
 
