@@ -95,19 +95,50 @@ shift
 exec "$@"
 `;
 
-/** Parse a GITHUB_OUTPUT / GITHUB_ENV style key=value file. */
-function readKv(path) {
+/**
+ * Parse a GITHUB_OUTPUT / GITHUB_ENV file STRICTLY, the way the Actions runner
+ * does: every non-empty line is `key=value` (non-empty key) or opens a heredoc
+ * `key<<DELIM` that a later line equal to DELIM closes. Anything else makes
+ * the runner fail the step with "Invalid format" AFTER the script exited 0, so
+ * it THROWS here rather than being silently dropped.
+ */
+export function parseFileCommands(text, name = 'file command') {
   const out = {};
-  if (!existsSync(path)) return out;
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const i = line.indexOf('=');
-    if (i > 0) out[line.slice(0, i)] = line.slice(i + 1);
+  const lines = text.split('\n');
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  for (let n = 0; n < lines.length; n += 1) {
+    const line = lines[n].replace(/\r$/, '');
+    if (line === '') continue;
+    const eq = line.indexOf('=');
+    const hd = line.indexOf('<<');
+    if (hd > 0 && (eq < 0 || hd < eq)) {
+      const key = line.slice(0, hd);
+      const delim = line.slice(hd + 2);
+      if (!delim) throw new Error(`${name}: line ${n + 1} has an empty heredoc delimiter: ${JSON.stringify(line)}`);
+      const body = [];
+      n += 1;
+      while (n < lines.length && lines[n].replace(/\r$/, '') !== delim) {
+        body.push(lines[n]);
+        n += 1;
+      }
+      if (n >= lines.length) throw new Error(`${name}: heredoc '${key}' is never closed by '${delim}'`);
+      out[key] = body.join('\n');
+      continue;
+    }
+    if (eq <= 0) throw new Error(`${name}: line ${n + 1} is not key=value (runner: Invalid format): ${JSON.stringify(line)}`);
+    out[line.slice(0, eq)] = line.slice(eq + 1);
   }
   return out;
 }
 
+function readKv(path, name) {
+  if (!existsSync(path)) return {};
+  return parseFileCommands(readFileSync(path, 'utf8'), name);
+}
+
 /**
- * Run step `id`'s script. Returns { status, stdout, stderr, outputs, env, files, log }.
+ * Run step `id`'s script. Returns { status, stdout, stderr, outputs, env, outputRaw, files, log }.
+ * Throws if the step wrote a $GITHUB_OUTPUT / $GITHUB_ENV line the runner would reject.
  * `files` holds the drift-title / drift-body / drift-close files the step wrote.
  * `seed` pre-writes such files into $RUNNER_TEMP, as an earlier step would.
  */
@@ -166,8 +197,9 @@ export function runStep(id, env = {}, seed = {}) {
     status: res.status,
     stdout: res.stdout,
     stderr: res.stderr,
-    outputs: readKv(outputFile),
-    env: readKv(envFile),
+    outputs: readKv(outputFile, `step '${id}' $GITHUB_OUTPUT`),
+    env: readKv(envFile, `step '${id}' $GITHUB_ENV`),
+    outputRaw: readFileSync(outputFile, 'utf8'),
     files,
     log: readFileSync(logFile, 'utf8'),
   };
