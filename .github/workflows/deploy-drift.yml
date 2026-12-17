@@ -30,7 +30,8 @@ name: Deploy drift
 # run (a deadlock that ends in a false "slow deploy"), and a red run here would
 # make Railway SKIP the deploy. So this job finishes in seconds and never exits
 # non-zero because of deploy state; its close step is non-fatal too, and the
-# safety-net run's open step is non-fatal for the same reason (see below).
+# safety-net run's open step and unknown-status branch are non-fatal for the
+# same reason (see below).
 #
 # Verifying that a GREEN push actually went live is left to the in-app monitor
 # (server/deployDrift.js: a check every 2 h plus one recheck just after the
@@ -50,14 +51,22 @@ name: Deploy drift
 # issue (a duplicate from overlapping runs included) and never fails the run.
 #
 # A drift is REPORTED, never raised as a CI failure: a red run here would be
-# indistinguishable from the workflow itself being broken. The job only fails on
-# an unexpected error: an unparseable payload (an unknown deploy_drift.status,
-# which fails the safety-net run too),
-# or a failure to file the issue on the CI-FAILURE path, where that deploy is
-# already skipped and a silent miss would hide it. On the safety-net path a
-# failure to file is a warning only: a scheduled or dispatched run's check
-# suite sits on main's tip, and a red one could make Railway skip a deploy
-# that is waiting on it.
+# indistinguishable from the workflow itself being broken. The only decision
+# that fails the job on purpose is a failure to file the issue on the
+# CI-FAILURE path, where that deploy is
+# already skipped and a silent miss would hide it. On the safety-net path no
+# decision this workflow makes exits non-zero, because a scheduled or
+# dispatched run's check suite sits on main's tip, and a red one could make
+# Railway skip a deploy that is waiting on it: a failure to file is a warning
+# only; a health body that is not a JSON object, and an unknown
+# deploy_drift.status (both a broken server contract), stay loud as an
+# `::error::` annotation plus a run-summary line, but exit 0 and file nothing.
+# Every value read from the health payload is reduced to one safe token
+# ([A-Za-z0-9_.:+-], at most 64 characters) before it reaches $GITHUB_OUTPUT,
+# an annotation, the summary or an issue title, so a hostile payload cannot
+# write a line the runner rejects (which fails the step after the script has
+# exited 0). What can still fail the run is the runner itself: a missing tool,
+# a file the runner cannot write, or the job timeout.
 #
 # Every `gh` call is capped with `timeout`, every `curl` with --connect-timeout
 # and --max-time, so the worst case stays well inside `timeout-minutes`.
@@ -215,7 +224,11 @@ jobs:
             echo "outcome=unreachable" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          running="$(printf '%s' "$body" | jq -r '.version // empty' 2>/dev/null || true)"
+          # One safe token (same rule as the health step's field()): a non-string
+          # or multi-line `.version` must not put a bad line into $GITHUB_OUTPUT.
+          running="$(printf '%s' "$body" \
+            | jq -j 'try (.version // empty) catch empty | if type == "string" then . else tojson end' 2>/dev/null \
+            | LC_ALL=C tr -c 'A-Za-z0-9_.:+-' '_' | cut -c1-64 || true)"
           {
             echo "expected=$expected"
             echo "running=$running"
@@ -272,14 +285,45 @@ jobs:
             exit 0
           fi
 
-          status="$(printf '%s' "$body" | jq -r '.deploy_drift.status // "unknown"')"
+          # Append lines to the run summary when the runner provides one. Never fatal.
+          summary() {
+            [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+            printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY" || echo "::warning::could not write the run summary"
+          }
+
+          # A 200 that is not a JSON object (an edge/proxy HTML page, an empty
+          # body) is a broken contract, not a drift: LOUD, but exit 0 and file
+          # nothing, for the same reason as an unknown status (see the `*)` case
+          # below). The body is never echoed.
+          if ! printf '%s' "$body" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            echo "::error::$HEALTH_URL answered, but not with a JSON object; no drift verdict this run"
+            echo "status=unparseable" >> "$GITHUB_OUTPUT"
+            summary \
+              "### Deploy drift: unparseable \`/api/health\` response" \
+              "" \
+              "The board's health endpoint answered, but its body is not a JSON object. No issue was filed or closed."
+            exit 0
+          fi
+
+          # Read one field as ONE safe token: a non-scalar becomes its JSON text,
+          # anything outside [A-Za-z0-9_.:+-] becomes `_`, and it is capped at 64
+          # characters. So $GITHUB_OUTPUT only ever gets single-line key=value
+          # lines, and no value can carry a newline, `%`, a backtick or markdown
+          # into an annotation, the run summary or an issue title. Never fails.
+          field() {
+            printf '%s' "$body" \
+              | jq -j --arg d "$2" 'try ('"$1"') catch $d | if type == "string" then . elif . == null then $d else tojson end' 2>/dev/null \
+              | LC_ALL=C tr -c 'A-Za-z0-9_.:+-' '_' | cut -c1-64 || true
+          }
+
+          status="$(field '.deploy_drift.status // "unknown"' unknown)"
           # `reason` (additive since v3.12.7) says WHY: `in_sync` alone also covers
           # `behind_within_grace`, i.e. a build still BEHIND the newest release.
-          reason="$(printf '%s' "$body" | jq -r '.deploy_drift.reason // "unknown"')"
-          running="$(printf '%s' "$body" | jq -r '.deploy_drift.running // .version // "unknown"')"
-          latest="$(printf '%s' "$body" | jq -r '.deploy_drift.latest_tag // "unknown"')"
-          checked="$(printf '%s' "$body" | jq -r '.deploy_drift.checked_at // "never"')"
-          since="$(printf '%s' "$body" | jq -r '.deploy_drift.drift_since // "unknown"')"
+          reason="$(field '.deploy_drift.reason // "unknown"' unknown)"
+          running="$(field '.deploy_drift.running // .version // "unknown"' unknown)"
+          latest="$(field '.deploy_drift.latest_tag // "unknown"' unknown)"
+          checked="$(field '.deploy_drift.checked_at // "never"' never)"
+          since="$(field '.deploy_drift.drift_since // "unknown"' unknown)"
 
           {
             echo "status=$status"
@@ -382,9 +426,19 @@ jobs:
               ;;
             *)
               # A field we do not understand is a real bug in this workflow's
-              # contract with the server — fail loudly rather than silently skip.
+              # contract with the server, so it is LOUD: an `::error::`
+              # annotation plus a line in the run summary. But it is NOT a red
+              # run: this step only runs on the safety net (schedule/dispatch),
+              # whose check suite sits on main's tip, and a red one could make
+              # Railway (`checkSuites: true`) skip a deploy waiting on it.
+              # Files nothing, closes nothing. `$status` is already a sanitised
+              # single token (see field() above).
               echo "::error::unexpected deploy_drift.status '$status'"
-              exit 1
+              summary \
+                "### Deploy drift: unexpected \`deploy_drift.status\`" \
+                "" \
+                "The board's \`/api/health\` reported \`deploy_drift.status\` = \`${status}\`, which this workflow does not understand (expected \`drift\`, \`in_sync\` or \`unknown\`). No issue was filed or closed. Check the server's \`deploy_drift\` contract against \`.github/workflows/deploy-drift.yml\`."
+              exit 0
               ;;
           esac
 

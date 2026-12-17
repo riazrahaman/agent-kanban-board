@@ -6,7 +6,7 @@ UI header is read live from `server/package.json` via `GET /api/health`, so a
 version bump here is what the running board reports.
 
 Release boundaries are also tagged in git (`v0.1.0`, `v1.0.0`, `v2.0.0`,
-`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`) — see `git tag -n`.
+`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`) — see `git tag -n`.
 
 **Versioning policy.** Every user-visible change bumps `server/package.json`
 (the UI reads it live), with the same number mirrored into the root
@@ -15,6 +15,36 @@ compatible fixes and polish bump the **patch** version; breaking changes bump
 the **major** version. Each release gets a `## [x.y.z] — YYYY-MM-DD` section
 here **and** an annotated git tag. Do not let work accumulate under
 `## [Unreleased]` across a shipped change.
+
+## [3.23.2] - 2026-12-17
+
+### Fixed
+
+- The deploy-drift workflow's safety-net run (the daily 05:17 UTC schedule and manual dispatch) no longer goes red on a health payload it cannot use. An unrecognised or hostile `deploy_drift.status`, a `200` whose body is not JSON or not a JSON object (an edge/proxy HTML page, an empty or truncated body), and multi-line or non-scalar field values each now produce an `::error::` annotation plus a run-summary line, file and close nothing, and exit 0. That run's check suite sits on `main`'s tip, and Railway (`checkSuites: true`) could skip a deploy waiting on a red one. This supersedes the 3.23.1 note that an unknown status still exits 1.
+- Every value read from the health payload (`status`, `reason`, `running`, `latest_tag`, `checked_at`, `drift_since`), and the CI-success step's `.version`, now goes through one sanitiser: a non-string becomes its JSON text, anything outside `[A-Za-z0-9_.:+-]` becomes `_`, and the value is capped at 64 characters. Before, a multi-line value made `jq -r` print several lines into `$GITHUB_OUTPUT`, which the runner rejects ("Invalid format") and fails the step after the script had exited 0. No payload value can now carry a newline, `%0A`, a `::` command, a backtick or markdown into an annotation, the run summary or an issue title. The body is never echoed.
+
+### Tests
+
+- The close-step fixture now has the lookalike titles `Fix deploy drift: docs` and `Deploy drift` (no colon), and asserts neither is commented on or closed. A case-insensitive match and a `startswith("Deploy drift")` without the colon both now fail tests. This closes the second known limitation recorded in 3.23.1.
+- The workflow test harness (`server/test/support/workflowStep.js`) now parses `$GITHUB_OUTPUT` and `$GITHUB_ENV` strictly, as the runner does (`key=value` or heredoc lines), and throws on anything else instead of dropping it.
+- New tests in `server/test/kanban.deploydriftworkflow.test.js`: harness strictness, hostile and empty `status` values (exit 0, the annotation, the run-summary line, no `DRIFT_ACTION`, no drift files, no `gh` call), hostile `running`/`latest_tag`/`drift_since` values, non-JSON `200` bodies, and a hostile CI-success `.version`. The server suite is 1385 tests (was 1379); the client suite is unchanged at 408.
+
+### Documentation
+
+- The workflow header comments and the operator manual (and its `docs/with-images/` copy) now say only what is true: no decision the workflow makes fails a safety-net run, and only runner failures can. The About page server test count is updated.
+
+### Known limitations
+
+- The sanitiser runs `jq -j` over the whole body, so a body of two JSON objects back to back has each field's values glued into one token. It gains no extra power: the result is still one safe token.
+- `expected` and `main_version`, read from `main`'s `package.json` rather than from the health payload, are not sanitised.
+- A live `v3.23.2-rc.1` against a package `3.23.2-rc.1` reads as `running_ahead`.
+- A `deploy_drift` that is not an object reads as `unknown`, which is a quiet notice rather than an `::error::`.
+- The workflow has never run on a real GitHub failure path; the failure paths are exercised only by the test harness.
+- Only runner failures (a missing tool, a file the runner cannot write, the job timeout) can still turn a safety-net run red.
+
+### Quality gates
+
+- Built, reviewed and tested by three different agents on the board. `npm test`, `make sec` and `scripts/check-version-bump.sh` green.
 
 ## [3.23.1] - 2026-12-17
 
