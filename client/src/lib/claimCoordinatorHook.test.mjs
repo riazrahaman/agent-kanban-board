@@ -812,3 +812,74 @@ test('a lost lease is not re-absorbed from a stale stream copy', async (t) => {
   await sleep(25)
   assert.equal(beats.length, 2, 'a newer version is held and heartbeated again')
 })
+
+test('rebinding aborts the old binding’s in-flight claim and publishes nothing from it', async (t) => {
+  let resolveClaim
+  const signals = []
+  globalThis.__api = {
+    nextClaim: (_, options) => {
+      signals.push(options.signal)
+      return new Promise((resolve) => { resolveClaim = resolve })
+    },
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(0)
+  assert.equal(signals.length, 1)
+  assert.equal(signals[0].aborted, false)
+
+  const rebound = { ...props, agentId: 'other-agent', ready: false }
+  h.render(rebound)
+  assert.equal(signals[0].aborted, true, 'the rebind aborts the old binding’s request')
+  resolveClaim(claimedTask('old-agent-card'))
+  await sleep(15)
+  const after = h.render(rebound)
+  assert.equal(after.lastClaimedId, null)
+  assert.equal(after.lastError, null)
+})
+
+test('rebinding aborts an in-flight heartbeat and does not publish its count', async (t) => {
+  let resolveBeat
+  let signal
+  const holding = {
+    ...claimedTask('held'),
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+  }
+  globalThis.__api = {
+    heartbeatTask: (_, __, options) => {
+      signal ??= options.signal
+      return new Promise((resolve) => { resolveBeat ??= resolve })
+    },
+    nextClaim: async () => null,
+  }
+  const props = { agentId: AGENT, tasks: [holding], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(0)
+  assert.equal(signal?.aborted, false)
+
+  const rebound = { ...props, agentId: 'other-agent' }
+  h.render(rebound)
+  assert.equal(signal.aborted, true)
+  resolveBeat({ ...holding, claim_expires_at: new Date(Date.now() + 600000).toISOString() })
+  await sleep(15)
+  assert.equal(h.render(rebound).lastHeartbeatCount, 0)
+})
+
+test('changing the interval aborts the old loop but the new loop gets a live signal', async (t) => {
+  const signals = []
+  globalThis.__api = {
+    nextClaim: (_, options) => { signals.push(options.signal); return new Promise(() => {}) },
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(0)
+  h.render({ ...props, intervalMs: 6 })
+  await sleep(0)
+  assert.equal(signals.length, 2)
+  assert.equal(signals[0].aborted, true)
+  assert.equal(signals[1].aborted, false)
+})
