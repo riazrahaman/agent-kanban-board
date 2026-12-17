@@ -220,3 +220,63 @@ test('heartbeatTargets emits nothing when no lease is due', () => {
 function pm_sort(rows) {
   return [...rows].sort((a, b) => a.id.localeCompare(b.id))
 }
+
+// --- non-active owned cards (claim-fix-held-nonactive-status) -----------
+// A privileged move to DONE or back to READY keeps `assigned_agent` and
+// `claim_expires_at`, and the server's renewLease has no status check. Such a
+// card is not a claim: it must not be heartbeated, held, or block claiming.
+
+test('isActiveStatus mirrors the server active set, legacy names included', () => {
+  for (const s of ['PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION', 'READY_TO_SHIP', 'BUILDING', 'IN_TEST', 'in_progress']) {
+    assert.equal(coord.isActiveStatus(s), true, s)
+  }
+  for (const s of ['BACKLOG', 'READY', 'DONE', 'BLOCKED', 'TODO', '', null, undefined, 'NONSENSE']) {
+    assert.equal(coord.isActiveStatus(s), false, String(s))
+  }
+})
+
+test('a DONE or READY card I still own is not held, not heartbeated, and does not block claiming', () => {
+  const now = Date.now()
+  const cfg = { leaseMs: 60000, renewAtFraction: 0.5 }
+  const nearExpiry = new Date(now + 10000).toISOString()
+  for (const status of ['DONE', 'READY', 'BACKLOG', 'BLOCKED']) {
+    const card = heldTask({ id: `x-${status}`, status, claim_expires_at: nearExpiry })
+    assert.equal(coord.isMineHeld(card, 'agentA', now), false, status)
+    assert.equal(coord.needsHeartbeat(card, 'agentA', now, cfg), false, status)
+    assert.deepEqual(coord.heartbeatTargets([card], 'agentA', now, cfg), [], status)
+    assert.equal(coord.shouldAutoClaim([card], 'agentA', now), true, status)
+    assert.equal(coord.reconcileHeldLeases(new Map(), [card], 'agentA', now).size, 0, status)
+    assert.equal(coord.shouldAutoClaimNow([card], 'agentA', now, { held: new Map(), ready: true }), true, status)
+  }
+})
+
+test('a non-active owned card does not skew the observed lease window', () => {
+  const now = Date.now()
+  const done = heldTask({ status: 'DONE', claim_expires_at: new Date(now + 999000).toISOString() })
+  assert.equal(coord.observedLeaseWindowMs([done], 'agentA', now), undefined)
+})
+
+test('a held lease is released when the stream shows the card moved to DONE', () => {
+  const now = Date.now()
+  const active = heldTask({ status: 'IN_PROGRESS', version: 3, claim_expires_at: new Date(now + 60000).toISOString() })
+  const held = coord.recordHeldLease(new Map(), active, 'agentA', now)
+  assert.equal(held.size, 1)
+  const done = { ...active, status: 'DONE', version: 4 }
+  assert.equal(coord.reconcileHeldLeases(held, [done], 'agentA', now).size, 0)
+  // Same version but a non-active stage (defensive): still released.
+  assert.equal(coord.reconcileHeldLeases(held, [{ ...active, status: 'DONE' }], 'agentA', now).size, 0)
+  // A heartbeat response already in DONE never records a lease.
+  assert.equal(coord.recordHeldLease(new Map(), done, 'agentA', now).size, 0)
+})
+
+test('a READY card I own becomes held again once it re-enters an active stage', () => {
+  const now = Date.now()
+  const ready = heldTask({ status: 'READY', version: 5, claim_expires_at: new Date(now + 60000).toISOString() })
+  assert.equal(coord.reconcileHeldLeases(new Map(), [ready], 'agentA', now).size, 0)
+  const working = { ...ready, status: 'IN_PROGRESS', version: 6 }
+  const held = coord.reconcileHeldLeases(new Map(), [working], 'agentA', now)
+  assert.equal(held.size, 1)
+  assert.equal(coord.shouldAutoClaim([working], 'agentA', now), false)
+  // Legacy v2 name for the same stage behaves the same way.
+  assert.equal(coord.isMineHeld({ ...working, status: 'BUILDING' }, 'agentA', now), true)
+})

@@ -1,4 +1,5 @@
 import type { Task } from '../types'
+import { ACTIVE_STATUSES, normalizeStatus } from './status'
 
 const DEFAULT_LEASE_MS = 600000
 
@@ -57,13 +58,31 @@ export function leaseRemainingMs(task: Task, nowMs: number): number | null {
   return expiry - nowMs
 }
 
+const ACTIVE_STATUS_SET: ReadonlySet<string> = new Set(ACTIVE_STATUSES)
+
 /**
- * Whether this agent actively holds `task` right now: assigned to it AND the
- * lease has not lapsed. A held-but-lapsed task is treated as unheld so the
- * coordinator immediately goes back to auto-claim.
+ * Whether `status` is a working stage a claim lives in. Mirrors the server's
+ * `ACTIVE_STATUS_SET` (`server/state-machine.js`, via `lib/status.ts`, whose
+ * list a server test pins), with legacy v2 names (`BUILDING`, `IN_TEST`)
+ * normalised first.
+ */
+export function isActiveStatus(status: unknown): boolean {
+  return ACTIVE_STATUS_SET.has(normalizeStatus(status))
+}
+
+/**
+ * Whether this agent actively holds `task` right now: assigned to it, in an
+ * active stage, AND the lease has not lapsed. A held-but-lapsed task is treated
+ * as unheld so the coordinator immediately goes back to auto-claim.
+ *
+ * The status check matters because a privileged move (to DONE, or back to
+ * READY) keeps `assigned_agent` and `claim_expires_at`, and the server's
+ * `renewLease` has no status check: without it a finished card stayed "mine",
+ * was heartbeated forever, and blocked this agent from ever claiming again.
  */
 export function isMineHeld(task: Task, agentId: string, nowMs: number): boolean {
   if (task.assigned_agent !== agentId) return false
+  if (!isActiveStatus(task.status)) return false
   const remaining = leaseRemainingMs(task, nowMs)
   if (remaining === null) return false
   return remaining > 0
@@ -186,6 +205,8 @@ export function observedLeaseWindowMs(
   let maxRemaining = previous ?? 0
   for (const task of tasks) {
     if (task.assigned_agent !== agentId) continue
+    // A DONE/READY card can still carry an old owner + lease; it is not a claim.
+    if (!isActiveStatus(task.status)) continue
     // Deep-review: a card with its own claim_lease_ms follows ITS OWN window
     // — never fold it into the shared estimate, or a 2h custom lease poisons
     // the observed window and the other (default-TTL) leases never renew.
@@ -207,6 +228,8 @@ export type HeldLease = {
 
 function heldLeaseFromTask(task: Task, agentId: string, nowMs: number, fallbackMs?: number): HeldLease | null {
   if (task.assigned_agent !== agentId) return null
+  // A response or snapshot in a non-active stage is not a claim to keep alive.
+  if (!isActiveStatus(task.status)) return null
   const remaining = leaseRemainingMs(task, nowMs)
   const hasLiveExpiry = remaining !== null && remaining > 0
   const duration = hasLiveExpiry ? remaining : fallbackMs
@@ -260,11 +283,14 @@ export function dropHeldLease(
 
 /**
  * Reconciles the coordinator's held leases against the current `tasks` view:
- * - entries belonging to a different agent or whose lease has lapsed are dropped;
+ * - entries belonging to a different agent, in a non-active stage (DONE, READY:
+ *   a privileged move keeps the owner + lease), or whose lease has lapsed are
+ *   dropped;
  * - if `tasks` shows a newer revision (`version > entry.version`), the stream is
  *   authoritative (updated if still held, dropped if stolen/reclaimed/unheld);
  * - if `tasks` shows the same revision (renewals do not bump `version` on the
- *   server), the entry is dropped only if ownership changed, and otherwise keeps
+ *   server), the entry is dropped only if ownership or the active stage changed,
+ *   and otherwise keeps
  *   whichever copy has the later `claim_expires_at`;
  * - if a card is absent from `tasks` (project switch or stream outage/lag), the
  *   unexpired entry is KEPT so heartbeats continue and auto-claim stays blocked;
@@ -285,6 +311,7 @@ export function reconcileHeldLeases(
   const next = new Map<string, HeldLease>()
   for (const [key, entry] of held) {
     if (entry.task.assigned_agent !== agentId) continue
+    if (!isActiveStatus(entry.task.status)) continue
     if (nowMs >= entry.expiresAtMs) continue
 
     const seen = byKey.get(key)
@@ -301,7 +328,7 @@ export function reconcileHeldLeases(
         const updated = heldLeaseFromTask(seen, agentId, nowMs)
         if (updated) next.set(key, updated)
       }
-    } else if (seen.assigned_agent === agentId) {
+    } else if (seen.assigned_agent === agentId && isActiveStatus(seen.status)) {
       const seenRemaining = leaseRemainingMs(seen, nowMs)
       const seenExpiresAtMs = seenRemaining !== null ? nowMs + seenRemaining : NaN
       if (!Number.isNaN(seenExpiresAtMs) && seenExpiresAtMs > entry.expiresAtMs) {

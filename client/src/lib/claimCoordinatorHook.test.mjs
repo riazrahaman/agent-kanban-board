@@ -544,3 +544,59 @@ test('rebinding clears the old claim, pause, and observed lease window', async (
   assert.equal(h.render(rebound).lastError, null)
   assert.equal(beats, 0, 'the old agent’s longer TTL cannot make this lease immediately due')
 })
+
+test('a DONE card the agent still owns is never heartbeated and does not block claiming', async (t) => {
+  // Restores the spirit of the removed client stall test: a card the agent
+  // owns but is no longer working on must not be kept alive by the browser.
+  let claims = 0
+  const beats = []
+  const done = {
+    ...claimedTask('finished'),
+    status: 'DONE',
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+  }
+  globalThis.__api = {
+    nextClaim: async () => { claims += 1; return claimedTask('fresh') },
+    heartbeatTask: async (id) => { beats.push(id); return done },
+  }
+  const props = { agentId: AGENT, tasks: [done], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(40)
+  assert.deepEqual(beats, [], 'a DONE card is not heartbeated')
+  assert.equal(claims, 1, 'a DONE card does not block claiming')
+  assert.equal(h.render(props).lastClaimedId, 'fresh')
+})
+
+test('a READY card the agent owns is ignored until it re-enters an active stage', async (t) => {
+  let claims = 0
+  const beats = []
+  const owned = {
+    ...claimedTask('returned'),
+    status: 'READY',
+    version: 4,
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+  }
+  globalThis.__api = {
+    nextClaim: async () => { claims += 1; return null },
+    heartbeatTask: async (id) => {
+      beats.push(id)
+      return { ...owned, status: 'IN_PROGRESS', version: 5, claim_expires_at: new Date(Date.now() + 600000).toISOString() }
+    },
+  }
+  const props = { agentId: AGENT, tasks: [owned], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(25)
+  assert.deepEqual(beats, [])
+  assert.ok(claims >= 1, 'a READY card does not block claiming')
+
+  const working = { ...owned, status: 'IN_PROGRESS', version: 5 }
+  const claimsBefore = claims
+  h.render({ ...props, tasks: [working] })
+  await sleep(25)
+  assert.ok(beats.length >= 1, 'heartbeats resume once the card is active again')
+  assert.equal(claims, claimsBefore, 'an active held card blocks claiming again')
+})
