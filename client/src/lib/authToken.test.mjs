@@ -109,3 +109,34 @@ test('A7: an identity with nothing printable left falls back to a stable placeho
   // Whitespace-only is still treated as "no identity supplied".
   assert.equal(auth.authHeaders('tok', 'builder', '   ')['X-Agent-Id'], undefined)
 })
+
+// --- bound identity == header identity (claim-fix-identity-sanitise-latch) ---
+
+test('the bound agent id is exactly the X-Agent-Id the server will see', () => {
+  for (const raw of ['builder-1-', '  builder-1  ', 'агент-7', 'reviewer \u{1F916}', 'a\nb', 'plain.id@lane:3']) {
+    const bound = auth.canonicalAgentId(raw)
+    assert.equal(auth.authHeaders('t', 'builder', bound)['X-Agent-Id'], bound, JSON.stringify(raw))
+    assert.equal(auth.headerSafeAgentId(raw), bound, JSON.stringify(raw))
+  }
+  assert.equal(auth.canonicalAgentId('builder-1-'), 'builder-1')
+  assert.equal(auth.canonicalAgentId('агент-7'), '7')
+})
+
+test('an id with nothing printable is not bindable (never the shared fallback)', () => {
+  assert.equal(auth.canonicalAgentId('агент'), '')
+  assert.equal(auth.canonicalAgentId('  '), '')
+  assert.equal(auth.canonicalAgentId(null), '')
+  assert.equal(auth.headerSafeAgentId('агент'), 'agent', 'the header still has its stand-in')
+})
+
+test('bindableAgentId explains a changed or rejected id and is silent otherwise', () => {
+  assert.deepEqual(auth.bindableAgentId('builder-1'), { id: 'builder-1', note: null })
+  assert.deepEqual(auth.bindableAgentId('  builder-1 '), { id: 'builder-1', note: null })
+  assert.deepEqual(auth.bindableAgentId(''), { id: '', note: null }, 'empty = unbind, no note')
+  const changed = auth.bindableAgentId('builder-1-')
+  assert.equal(changed.id, 'builder-1')
+  assert.match(changed.note ?? '', /builder-1/)
+  const rejected = auth.bindableAgentId('агент')
+  assert.equal(rejected.id, '')
+  assert.match(rejected.note ?? '', /not bound/i)
+})

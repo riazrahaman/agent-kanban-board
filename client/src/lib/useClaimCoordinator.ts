@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Task } from '../types'
 import { heartbeatTask, nextClaim } from '../api'
+import { canonicalAgentId } from './authToken'
 import {
   dropHeldLease,
   effectiveTasks,
@@ -43,8 +44,13 @@ const EMPTY_RESULT: CoordinatorResult = {
 type ClaimPause = {
   agentId: string
   message: string
-  /** Request failures also reset on a project or credential change. */
-  requestConfig?: { project: string | undefined; authEpoch: number }
+  /**
+   * Every pause also resets on a project or credential change. That includes an
+   * identity mismatch: the credential decides the server-side identity, and a
+   * token may be agent-bound in one project and unbound in another
+   * (server/middleware/auth.js), so a new token or a new scope can fix it.
+   */
+  requestConfig: { project: string | undefined; authEpoch: number }
 }
 
 function isAbortError(err: unknown): boolean {
@@ -52,7 +58,7 @@ function isAbortError(err: unknown): boolean {
 }
 
 export function useClaimCoordinator({
-  agentId,
+  agentId: rawAgentId,
   tasks,
   ready,
   intervalMs = 5000,
@@ -61,6 +67,10 @@ export function useClaimCoordinator({
   authEpoch = 0,
 }: ClaimCoordinatorOptions): CoordinatorResult {
   const [result, setResult] = useState(EMPTY_RESULT)
+  // Coordinate as the identity the server will see (the X-Agent-Id form). App
+  // already binds this form; normalising here too covers an id stored before
+  // that, which otherwise mismatched the server's owner on every claim.
+  const agentId = canonicalAgentId(rawAgentId) || null
 
   // Keep one polling loop while the snapshot and board configuration change.
   const tasksRef = useRef(tasks)
@@ -93,8 +103,8 @@ export function useClaimCoordinator({
       const bindingEpoch = bindingEpochRef.current
       const isCurrent = () => !stop && optionsRef.current.agentId === who && bindingEpochRef.current === bindingEpoch
       const pause = pauseRef.current
-      const config = pause?.requestConfig
-      if (pause && (pause.agentId !== who || (config && (config.project !== project || config.authEpoch !== authEpoch)))) {
+      if (pause && (pause.agentId !== who
+        || pause.requestConfig.project !== project || pause.requestConfig.authEpoch !== authEpoch)) {
         pauseRef.current = null
       }
       if (!who || stop) return
@@ -142,8 +152,10 @@ export function useClaimCoordinator({
           const claimed = await nextClaim(who, { project, role: 'builder', signal })
           if (!isCurrent()) return
           if (claimed && claimed.assigned_agent !== who) {
-            claimError = `Auto-claim paused: the server assigned the task to "${claimed.assigned_agent ?? 'unknown'}". Update the bound agent ID to resume.`
-            pauseRef.current = { agentId: who, message: claimError }
+            // Keep this latch: without it a mismatch claims a new card on every
+            // tick, because the card it got never reads as this agent's.
+            claimError = `Auto-claim paused: the server assigned the task to "${claimed.assigned_agent ?? 'unknown'}". Update the bound agent ID or board token to resume.`
+            pauseRef.current = { agentId: who, message: claimError, requestConfig: { project, authEpoch } }
           } else if (claimed) {
             claimedId = claimed.id
             heldRef.current = recordHeldLease(heldRef.current, claimed, who, Date.now(), leaseMsRef.current)

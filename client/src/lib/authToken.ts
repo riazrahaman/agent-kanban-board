@@ -73,10 +73,44 @@ export function writeStoredToken(token: string): void {
 /** Stable stand-in when an identity has no printable ASCII left to send. */
 const AGENT_ID_FALLBACK = 'agent'
 
-function headerSafeAgentId(agentId: string): string {
+/** The header-safe form of an identity, or '' when nothing printable is left. */
+function asciiAgentId(agentId: string): string {
   const ascii = agentId.replace(/[^\u0020-\u007e]+/g, '-').trim()
-  const trimmed = ascii.replace(/^[-\s]+|[-\s]+$/g, '')
-  return trimmed || AGENT_ID_FALLBACK
+  return ascii.replace(/^[-\s]+|[-\s]+$/g, '')
+}
+
+export function headerSafeAgentId(agentId: string): string {
+  return asciiAgentId(agentId) || AGENT_ID_FALLBACK
+}
+
+/**
+ * The identity the server will actually see for `raw`, or '' when it has no
+ * printable ASCII (the header would fall back to the shared `agent` stand-in,
+ * which is no one's identity, so it is never bound).
+ *
+ * An unbound credential takes its identity from `X-Agent-Id` only, so binding
+ * the raw id ("builder-1-", "агент-7") while the header said "builder-1" / "7"
+ * made every claim come back owned by someone else: the coordinator latched a
+ * mismatch pause and leaked one claimed card per reload. Binding the header
+ * form makes the bound id and the server id the same string.
+ */
+export function canonicalAgentId(raw: string | null | undefined): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  return trimmed ? asciiAgentId(trimmed) : ''
+}
+
+/**
+ * Resolves the agent-id field into the id to bind plus a short note when the
+ * typed value was changed (or rejected) on the way. `id` is '' with a note when
+ * nothing bindable was typed; '' without a note means "unbind".
+ */
+export function bindableAgentId(raw: string | null | undefined): { id: string; note: string | null } {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (!trimmed) return { id: '', note: null }
+  const id = canonicalAgentId(trimmed)
+  if (!id) return { id: '', note: 'Agent id needs printable ASCII characters; not bound.' }
+  if (id !== trimmed) return { id, note: `Bound as "${id}": the server only sees the ASCII form of an agent id.` }
+  return { id, note: null }
 }
 
 export function authHeaders(
