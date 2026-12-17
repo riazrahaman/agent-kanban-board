@@ -66,6 +66,24 @@ function withProject(base: string, project?: string): string {
  * Sending it unconditionally is harmless (an open-read server ignores it), so
  * the same header set is used whether or not the deployment gates reads.
  */
+/**
+ * How long the server asked us to wait before retrying, in ms, or undefined.
+ * Prefers the body's `retry_after_ms` (exact), else the `Retry-After` header
+ * (delta-seconds or an HTTP date).
+ */
+export function retryAfterMsFrom(header: string | null | undefined, body: unknown, nowMs = Date.now()): number | undefined {
+  const fromBody = body && typeof body === 'object' ? (body as { retry_after_ms?: unknown }).retry_after_ms : undefined
+  if (typeof fromBody === 'number' && Number.isFinite(fromBody) && fromBody > 0) return fromBody
+  const value = typeof header === 'string' ? header.trim() : ''
+  if (!value) return undefined
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value)
+    return seconds > 0 ? seconds * 1000 : undefined
+  }
+  const at = Date.parse(value)
+  return Number.isNaN(at) || at <= nowMs ? undefined : at - nowMs
+}
+
 function readHeaders(): Record<string, string> {
   // Master password: an unlocked browser also presents its unlock token, which
   // is what lets a token-less reader receive card details.
@@ -241,7 +259,11 @@ export async function heartbeatTask(
      // A lease 409 carries a `reason` so callers can tell "not the holder" from
      // "not claimed" apart from a contention 409.
     const detail = body ? ` (${body.reason || body.error || res.statusText})` : ` (${res.statusText})`
-    throw new Error(`heartbeat failed (${res.status})${detail}`)
+    // `status` lets the coordinator pause on 401/403 without parsing the text.
+    throw Object.assign(new Error(`heartbeat failed (${res.status})${detail}`), {
+      status: res.status,
+      reason: typeof body?.reason === 'string' ? body.reason : undefined,
+    })
    }
   return handleResponse<Task>(res)
 }
@@ -282,7 +304,12 @@ export async function nextClaim(
       body = null
      }
      const detail = body ? ` (${body.reason || body.error || res.statusText})` : ` (${res.statusText})`
-    throw Object.assign(new Error(`next-claim failed (${res.status})${detail}`), { status: res.status })
+    // `reason` + `retryAfterMs` drive the coordinator's backoff (claim_limit, 429).
+    throw Object.assign(new Error(`next-claim failed (${res.status})${detail}`), {
+      status: res.status,
+      reason: typeof body?.reason === 'string' ? body.reason : undefined,
+      retryAfterMs: retryAfterMsFrom(res.headers?.get?.('Retry-After'), body),
+    })
    }
   return handleResponse<Task>(res)
 }

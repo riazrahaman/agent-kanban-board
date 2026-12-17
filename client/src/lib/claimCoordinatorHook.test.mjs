@@ -701,3 +701,83 @@ test('an identity mismatch pause clears when the board token changes', async (t)
   assert.equal(h.render(fixed).lastError, null)
   assert.equal(h.render(fixed).lastClaimedId, 't3')
 })
+
+test('a 409 claim_limit backs off exponentially instead of retrying every tick', async (t) => {
+  let claims = 0
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      throw Object.assign(new Error('next-claim failed (409) (claim_limit)'), { status: 409, reason: 'claim_limit' })
+    },
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(150) // ~25+ ticks; attempts land on ticks 0, 1, 3, 7, 15, 31
+  assert.ok(claims >= 2 && claims <= 6, `expected a handful of backed-off attempts, got ${claims}`)
+  assert.match(h.render(props).lastError ?? '', /claim_limit.*retrying auto-claim/i)
+
+  // A credential change resets the backoff: the next tick tries straight away.
+  const before = claims
+  h.render({ ...props, authEpoch: 1 })
+  await sleep(15)
+  assert.ok(claims > before, 'a new token retries without waiting out the old backoff')
+})
+
+test('a 429 honours Retry-After and a successful claim resets the backoff', async (t) => {
+  let claims = 0
+  let fail = true
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      if (fail) throw Object.assign(new Error('next-claim failed (429) (Too many requests)'), { status: 429, retryAfterMs: 60000 })
+      return null
+    },
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(60)
+  assert.equal(claims, 1, 'no retry before the server-requested 60s')
+  assert.match(h.render(props).lastError ?? '', /429/)
+
+  // Moving to another project resets the backoff; success then keeps polling
+  // every tick (a 204 is not a failure).
+  fail = false
+  const scoped = { ...props, projects: ['p'] }
+  h.render(scoped)
+  await sleep(40)
+  assert.ok(claims >= 4, `expected per-tick polling after success, got ${claims}`)
+  assert.equal(h.render(scoped).lastError, null)
+})
+
+test('a heartbeat 401 pauses heartbeats until the board token changes', async (t) => {
+  let beats = 0
+  let status = 401
+  const holding = {
+    ...claimedTask('held'),
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+  }
+  globalThis.__api = {
+    nextClaim: async () => null,
+    heartbeatTask: async (id) => {
+      beats += 1
+      if (status) throw Object.assign(new Error(`heartbeat failed (${status}) (Unauthorized)`), { status })
+      return { ...claimedTask(id), claim_expires_at: new Date(Date.now() + 600000).toISOString() }
+    },
+  }
+  const props = { agentId: AGENT, tasks: [holding], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(40)
+  assert.equal(beats, 1, 'one rejected heartbeat, then paused')
+  assert.match(h.render(props).lastError ?? '', /heartbeats paused/i)
+
+  status = 0
+  const rotated = { ...props, authEpoch: 1 }
+  h.render(rotated)
+  await sleep(25)
+  assert.equal(beats, 2, 'a new token resumes heartbeats')
+  assert.equal(h.render(rotated).lastError, null)
+})

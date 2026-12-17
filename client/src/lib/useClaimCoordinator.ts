@@ -3,9 +3,11 @@ import type { Task } from '../types'
 import { heartbeatTask, nextClaim } from '../api'
 import { canonicalAgentId } from './authToken'
 import {
+  claimBackoffTicks,
   dropHeldLease,
   effectiveTasks,
   heartbeatTargets,
+  isClaimBackoffError,
   isLostLeaseError,
   observedLeaseWindowMs,
   reconcileHeldLeases,
@@ -53,8 +55,21 @@ type ClaimPause = {
   requestConfig: { project: string | undefined; authEpoch: number }
 }
 
+/** Heartbeats rejected for credentials stop until the board token changes. */
+type HeartbeatPause = { agentId: string; authEpoch: number; message: string }
+
+/**
+ * Exponential claim backoff for `409 claim_limit` / `429`. `key` is the
+ * binding, project and credential it was earned under; any change resets it.
+ */
+type ClaimBackoff = { key: string; failures: number; skipTicks: number; message: string | null }
+
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError'
+}
+
+function errorField(err: unknown, field: 'status' | 'reason' | 'retryAfterMs'): unknown {
+  return err && typeof err === 'object' && field in err ? (err as Record<string, unknown>)[field] : undefined
 }
 
 export function useClaimCoordinator({
@@ -83,12 +98,16 @@ export function useClaimCoordinator({
   const heldRef = useRef(new Map<string, HeldLease>())
   const leaseMsRef = useRef<number | undefined>(undefined)
   const pauseRef = useRef<ClaimPause | null>(null)
+  const heartbeatPauseRef = useRef<HeartbeatPause | null>(null)
+  const backoffRef = useRef<ClaimBackoff | null>(null)
   const bindingEpochRef = useRef(0)
 
   useEffect(() => {
     bindingEpochRef.current += 1
     leaseMsRef.current = undefined
     pauseRef.current = null
+    heartbeatPauseRef.current = null
+    backoffRef.current = null
     setResult(EMPTY_RESULT)
   }, [agentId])
 
@@ -107,6 +126,10 @@ export function useClaimCoordinator({
         || pause.requestConfig.project !== project || pause.requestConfig.authEpoch !== authEpoch)) {
         pauseRef.current = null
       }
+      const heartbeatPause = heartbeatPauseRef.current
+      if (heartbeatPause && (heartbeatPause.agentId !== who || heartbeatPause.authEpoch !== authEpoch)) {
+        heartbeatPauseRef.current = null
+      }
       if (!who || stop) return
 
       const nowMs = Date.now()
@@ -114,9 +137,12 @@ export function useClaimCoordinator({
       const known = effectiveTasks(tasksRef.current, heldRef.current)
       leaseMsRef.current = observedLeaseWindowMs(known, who, nowMs, leaseMsRef.current)
 
-      const toBeat = heartbeatTargets(known, who, nowMs, { leaseMs: leaseMsRef.current })
+      // While credentials are rejected, every heartbeat would 401/403 again.
+      const toBeat = heartbeatPauseRef.current
+        ? []
+        : heartbeatTargets(known, who, nowMs, { leaseMs: leaseMsRef.current })
       let beat = 0
-      let heartbeatError: string | null = null
+      let heartbeatError: string | null = heartbeatPauseRef.current?.message ?? null
       for (const task of toBeat) {
         if (!isCurrent()) return
         try {
@@ -133,15 +159,31 @@ export function useClaimCoordinator({
           if (lost || /\(404\)/.test(msg)) {
             heldRef.current = dropHeldLease(heldRef.current, task.project, task.id)
           }
+          const status = errorField(err, 'status')
+          if (!lost && (status === 401 || status === 403)) {
+            heartbeatError = `Heartbeats paused: ${msg}. Update the board token to retry.`
+            heartbeatPauseRef.current = { agentId: who, authEpoch, message: heartbeatError }
+            break
+          }
           if (!lost) heartbeatError = msg
         }
       }
 
       let claimedId: string | null = null
       let claimError = pauseRef.current?.message ?? null
+      const backoffKey = `${who}\0${project ?? ''}\0${authEpoch}`
+      if (backoffRef.current?.key !== backoffKey) {
+        backoffRef.current = { key: backoffKey, failures: 0, skipTicks: 0, message: null }
+      }
+      const backoff = backoffRef.current
+      const backingOff = backoff.skipTicks > 0
+      if (backingOff) {
+        backoffRef.current = { ...backoff, skipTicks: backoff.skipTicks - 1 }
+        claimError ??= backoff.message
+      }
       const current = optionsRef.current
       // A configuration change during a heartbeat belongs to the next tick.
-      if (isCurrent() && !pauseRef.current
+      if (isCurrent() && !pauseRef.current && !backingOff
         && current.project === project && current.authEpoch === authEpoch
         && shouldAutoClaimNow(tasksRef.current, who, Date.now(), {
           held: heldRef.current,
@@ -160,14 +202,23 @@ export function useClaimCoordinator({
             claimedId = claimed.id
             heldRef.current = recordHeldLease(heldRef.current, claimed, who, Date.now(), leaseMsRef.current)
           }
+          // Any answer (a card or 204) means the limit has cleared.
+          backoffRef.current = { key: backoffKey, failures: 0, skipTicks: 0, message: null }
         } catch (err) {
           if (!isCurrent()) return
           if (!isAbortError(err)) {
             claimError = err instanceof Error ? err.message : 'next-claim failed'
-            const status = err instanceof Error && 'status' in err ? err.status : undefined
+            const status = errorField(err, 'status')
             if (status === 400 || status === 401 || status === 403) {
               claimError = `Auto-claim paused: ${claimError}. Update the agent ID, project, or board token to retry.`
               pauseRef.current = { agentId: who, message: claimError, requestConfig: { project, authEpoch } }
+            } else if (isClaimBackoffError(status, errorField(err, 'reason'))) {
+              const failures = backoff.failures + 1
+              const retryAfter = errorField(err, 'retryAfterMs')
+              const skipTicks = claimBackoffTicks(failures, intervalMs, typeof retryAfter === 'number' ? retryAfter : undefined)
+              const waitS = Math.max(1, Math.round(((skipTicks + 1) * intervalMs) / 1000))
+              claimError = `${claimError}. Retrying auto-claim in ~${waitS}s.`
+              backoffRef.current = { key: backoffKey, failures, skipTicks, message: claimError }
             }
           }
         }
