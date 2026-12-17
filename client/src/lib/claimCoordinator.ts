@@ -291,8 +291,9 @@ export function dropHeldLease(
 
 /**
  * Reconciles the coordinator's held leases against the current `tasks` view:
- * - entries belonging to a different agent, in a non-active stage (DONE, READY:
- *   a privileged move keeps the owner + lease), or whose lease has lapsed are
+ * - entries belonging to a different agent, in a non-active stage (DONE keeps
+ *   the owner + lease for attribution; READY never has one since v3.24.0, but
+ *   older data may), or whose lease has lapsed are
  *   dropped;
  * - if `tasks` shows a newer revision (`version > entry.version`), the stream is
  *   authoritative (updated if still held, dropped if stolen/reclaimed/unheld);

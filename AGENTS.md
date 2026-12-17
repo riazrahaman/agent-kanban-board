@@ -103,7 +103,10 @@ credential may also bind `agent_id`, and that bound identity wins over
   heartbeats, and lease custody that follows the stage (v3.21.0: a legal
   transition by the expected worker transfers `assigned_agent` +
   `claim_expires_at`; rejection/demotion edges release ownership to the pool;
-  privileged callers never move the lease — `STAGE_OWNER_ROLE` in `store.js`).
+  privileged callers never move the lease — `STAGE_OWNER_ROLE` in `store.js` —
+  except that since v3.24.0 any demotion INTO `READY` releases owner + lease
+  whoever makes it, `DONE` keeps the owner for attribution, and a heartbeat on a
+  `READY` card is refused).
   Lifecycle (v3+, 8 states, `state-machine.js`):
   `BACKLOG -> READY -> PLANNING -> IN_PROGRESS -> IN_REVIEW -> VALIDATION ->
   READY_TO_SHIP -> DONE` plus `BLOCKED`; only `READY` cards can be claimed, and
