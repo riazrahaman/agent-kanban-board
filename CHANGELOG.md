@@ -6,7 +6,7 @@ UI header is read live from `server/package.json` via `GET /api/health`, so a
 version bump here is what the running board reports.
 
 Release boundaries are also tagged in git (`v0.1.0`, `v1.0.0`, `v2.0.0`,
-`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`) — see `git tag -n`.
+`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`) — see `git tag -n`.
 
 **Versioning policy.** Every user-visible change bumps `server/package.json`
 (the UI reads it live), with the same number mirrored into the root
@@ -15,6 +15,31 @@ compatible fixes and polish bump the **patch** version; breaking changes bump
 the **major** version. Each release gets a `## [x.y.z] — YYYY-MM-DD` section
 here **and** an annotated git tag. Do not let work accumulate under
 `## [Unreleased]` across a shipped change.
+
+## [3.23.1] - 2026-12-17
+
+### Fixed
+
+- The deploy-drift workflow's safety-net run (the daily 05:17 UTC schedule and manual dispatch) no longer goes red when it cannot open or update the drift issue. That run attaches a check suite to `main`'s tip, and Railway (`checkSuites: true`) holds a waiting deploy until every check suite on the commit has finished, so a red safety-net run could make Railway skip a deploy. The open/update step now does its filing under `set -e` in a subshell that is not a condition (so a failed lookup still cannot fall through to filing a duplicate issue). If the filing fails, a `safety_net` run prints a `::warning::` and exits 0. A `ci_failure` run stays fatal and prints an `::error::`, because that deploy is already skipped and a red run is the only signal left. This closes the known limitation recorded in 3.23.0.
+- The close step now closes EVERY open `Deploy drift:` issue, with a comment on each, instead of only the first. A duplicate left by overlapping runs (each event type has its own concurrency queue) is closed too. Each `gh` call stays capped and non-fatal, a non-numeric issue number is skipped with a warning, and the step always exits 0.
+
+### Tests
+
+- The workflow test harness (`server/test/support/workflowStep.js`) now runs each step under `bash -e`, as the Actions runner does for a `run:` step with no `shell:` (`bash --noprofile --norc -e {0}`). Before, a mutant that deleted the open step's `set +e` stayed green while the real runner would exit 1; it now fails 2 tests. The harness also gains `FAKE_ISSUES` (the `gh issue list` output, with `--jq` applied by real `jq`), `FAKE_GH_FAIL_ON` (fail matching `gh` calls) and seed files for `$RUNNER_TEMP`.
+- 7 new tests in `server/test/kanban.deploydriftworkflow.test.js`: the open step reads the trigger mode from `env` (no `${{ }}` in its script); it opens a new issue or comments on and retitles the existing one in both modes; on `safety_net` any `gh` failure while filing is a warning with exit 0 and files no issue; on `ci_failure` it stays fatal with `::error::`; an unknown or missing mode is fatal; the close step closes every open `Deploy drift:` issue (commenting on each) and nothing else; and it exits 0 when `gh` fails, with one failed close not stopping the next.
+
+### Documentation
+
+- The operator manual, system design, file-by-file reference (and their `docs/with-images/` copies), `docs/HANDOVER.md` and the workflow header describe the non-fatal safety-net open step and the close-every-issue close step. The About page server test count is updated.
+
+### Known limitations
+
+- Unchanged: an unexpected `deploy_drift.status` (an unparseable verdict) still exits 1, on the safety-net run too. That is a broken payload rather than a filing failure, and it stays loud.
+- The close-step test fixture has no lookalike titles (for example `Deploy drift` without the colon, or the prefix mid-title), so the `startswith("Deploy drift:")` filter is exercised only against exact-prefix and clearly unrelated titles.
+
+### Quality gates
+
+- Built, reviewed and tested by three different agents on the board. `npm test`, `make sec` and `scripts/check-version-bump.sh` green.
 
 ## [3.23.0] - 2026-12-16
 
