@@ -351,3 +351,109 @@ describe('deploy-drift workflow: daily safety net', { skip: !canRunScripts && 'n
     assert.notEqual(res.status, 0);
   });
 });
+
+// The open step is FATAL only on the CI-failure path. A scheduled or
+// dispatched (safety_net) run attaches its check suite to main's tip, which a
+// Railway deploy may be waiting on, so a gh failure there must not turn the
+// run red. The close step closes EVERY open `Deploy drift:` issue.
+describe('deploy-drift workflow: open and close steps', { skip: !canRunScripts && 'needs jq' }, () => {
+  const seed = {
+    'drift-title': 'Deploy drift: CI failure on main at aaaaaaa, deploy skipped',
+    'drift-body': 'body',
+  };
+  const issues = (...list) => JSON.stringify(list.map(([number, title]) => ({ number, title })));
+  const ghCalls = (res, verb) => res.log.split('\n').filter((l) => l.startsWith(`gh issue ${verb} `));
+  // Each way the filing can fail: [name, env]. `issue list` failing must never
+  // fall through to `issue create`.
+  const failures = [
+    ['every gh call', { FAKE_GH_FAIL: '1' }],
+    ['label lookup and create', { FAKE_GH_FAIL_ON: 'api repos/owner/repo/labels/|label create' }],
+    ['issue list', { FAKE_GH_FAIL_ON: 'issue list' }],
+    ['issue create', { FAKE_GH_FAIL_ON: 'issue create' }],
+    ['issue comment', { FAKE_GH_FAIL_ON: 'issue comment', FAKE_ISSUES: issues([7, 'Deploy drift: old']) }],
+    ['issue edit', { FAKE_GH_FAIL_ON: 'issue edit', FAKE_ISSUES: issues([7, 'Deploy drift: old']) }],
+  ];
+
+  it('the open step reads the trigger mode from env and has no ${{ }} in its script', () => {
+    const open = stepById('open');
+    assert.equal(open.if, "env.DRIFT_ACTION == 'open'");
+    assert.equal(open.env.DRIFT_MODE, '${{ steps.trigger.outputs.mode }}');
+    assert.ok(!open.run.includes('${{'));
+  });
+
+  it('opens a new issue, or comments on and retitles the existing one (both modes)', () => {
+    for (const mode of ['safety_net', 'ci_failure']) {
+      const fresh = runStep('open', { DRIFT_MODE: mode }, seed);
+      assert.equal(fresh.status, 0, fresh.stderr);
+      assert.equal(ghCalls(fresh, 'create').length, 1, mode);
+      const update = runStep('open', { DRIFT_MODE: mode, FAKE_ISSUES: issues([7, 'Deploy drift: old'], [9, 'other']) }, seed);
+      assert.equal(update.status, 0, update.stderr);
+      assert.equal(ghCalls(update, 'create').length, 0, mode);
+      assert.deepEqual(ghCalls(update, 'comment').map((l) => l.split(' ')[3]), ['7']);
+      assert.deepEqual(ghCalls(update, 'edit').map((l) => l.split(' ')[3]), ['7']);
+    }
+  });
+
+  it('safety_net: any gh failure while filing is a warning and exit 0, and files no issue', () => {
+    for (const [name, env] of failures) {
+      const res = runStep('open', { DRIFT_MODE: 'safety_net', ...env }, seed);
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      assert.match(res.stdout, /::warning::could not open or update the drift issue/, name);
+      assert.doesNotMatch(res.stdout, /::error::/, name);
+      if (name === 'issue list' || name.startsWith('label')) {
+        assert.equal(ghCalls(res, 'create').length, 0, `${name} must not fall through to filing`);
+      }
+    }
+  });
+
+  it('ci_failure: any gh failure while filing stays FATAL (non-zero, ::error::)', () => {
+    for (const [name, env] of failures) {
+      const res = runStep('open', { DRIFT_MODE: 'ci_failure', ...env }, seed);
+      assert.notEqual(res.status, 0, name);
+      assert.match(res.stdout, /::error::could not open or update the drift issue/, name);
+      if (name === 'issue list' || name.startsWith('label')) {
+        assert.equal(ghCalls(res, 'create').length, 0, `${name} must not fall through to filing`);
+      }
+    }
+  });
+
+  it('an unknown or missing mode is fatal, not silently swallowed', () => {
+    for (const mode of [undefined, '', 'ci_success']) {
+      const res = runStep('open', { DRIFT_MODE: mode, FAKE_GH_FAIL: '1' }, seed);
+      assert.notEqual(res.status, 0, String(mode));
+    }
+  });
+
+  it('closes EVERY open "Deploy drift:" issue, commenting on each, and nothing else', () => {
+    const res = runStep(
+      'close',
+      { FAKE_ISSUES: issues([11, 'Deploy drift: live v3.22.1, latest tag v3.23.0'], [12, 'unrelated ops issue'], [13, 'Deploy drift: CI failure on main at aaaaaaa, deploy skipped']) },
+      { 'drift-close': 'back in sync' },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(ghCalls(res, 'comment').map((l) => l.split(' ')[3]), ['11', '13']);
+    assert.deepEqual(ghCalls(res, 'close').map((l) => l.split(' ')[3]), ['11', '13']);
+    for (const line of ghCalls(res, 'close')) assert.match(line, /--reason completed$/);
+  });
+
+  it('the close step exits 0 when gh fails, and one failed close does not stop the next', () => {
+    const two = issues([21, 'Deploy drift: a'], [22, 'Deploy drift: b']);
+    const all = runStep('close', { FAKE_GH_FAIL: '1', FAKE_ISSUES: two }, { 'drift-close': 'x' });
+    assert.equal(all.status, 0, all.stderr);
+    assert.match(all.stdout, /::warning::could not list open drift issues/);
+
+    const partial = runStep(
+      'close',
+      { FAKE_GH_FAIL_ON: 'issue comment 21|issue close 21', FAKE_ISSUES: two },
+      { 'drift-close': 'x' },
+    );
+    assert.equal(partial.status, 0, partial.stderr);
+    assert.match(partial.stdout, /::warning::could not comment on drift issue #21/);
+    assert.match(partial.stdout, /::warning::could not close drift issue #21/);
+    assert.deepEqual(ghCalls(partial, 'close').map((l) => l.split(' ')[3]), ['21', '22']);
+
+    const none = runStep('close', { FAKE_ISSUES: '[]' }, { 'drift-close': 'x' });
+    assert.equal(none.status, 0);
+    assert.equal(ghCalls(none, 'close').length, 0);
+  });
+});
