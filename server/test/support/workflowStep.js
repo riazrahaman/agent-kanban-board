@@ -152,7 +152,11 @@ export function runStep(id, env = {}, seed = {}) {
   for (const [k, v] of Object.entries(childEnv)) {
     if (v === undefined) delete childEnv[k];
   }
-  const res = spawnSync('bash', [script], { env: childEnv, encoding: 'utf8' });
+  // GitHub Actions runs a `run:` step with no `shell:` as `bash -e {0}`
+  // (plus --noprofile --norc), so errexit is ON before the script's first line.
+  // Run it the same way, or a script that relies on `set +e` would pass here
+  // and still fail on the runner.
+  const res = spawnSync('bash', ['--noprofile', '--norc', '-e', script], { env: childEnv, encoding: 'utf8' });
   const files = {};
   for (const name of ['drift-title', 'drift-body', 'drift-close']) {
     const p = join(runnerTemp, name);
