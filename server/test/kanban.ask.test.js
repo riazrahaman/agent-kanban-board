@@ -117,7 +117,7 @@ function askRequest(overrides = {}) {
   return {
     method: 'POST',
     headers: h,
-    body: body === undefined ? JSON.stringify({ question: 'How does the reaper reclaim a card?' }) : body,
+    body: body === undefined ? JSON.stringify({ question: 'How does the reaper sweep reclaim an expired lease in the store?' }) : body,
     ...rest,
   };
 }
@@ -220,12 +220,12 @@ describe('ask: question validation', () => {
 
 describe('ask: source-code retrieval', () => {
   it('rankSourceFiles finds server/store.js for the reaper question', () => {
-    const files = rankSourceFiles('how does the reaper reclaim a stalled card').map((f) => f.path);
+    const files = rankSourceFiles('how does the reaper sweep reclaim an expired lease in the store').map((f) => f.path);
     assert.ok(files.includes('server/store.js'), `expected server/store.js, got ${JSON.stringify(files)}`);
   });
 
   it('gatherSourceContext returns verbatim excerpts with real store symbols', () => {
-    const ctx = gatherSourceContext('how does the reaper reclaim a stalled card');
+    const ctx = gatherSourceContext('how does the reaper sweep reclaim an expired lease in the store');
     assert.ok(ctx.files.includes('server/store.js'), `expected server/store.js, got ${JSON.stringify(ctx.files)}`);
     // The window must reach the reaper body (~92k into server/store.js), not just the head.
     assert.match(ctx.text, /reapExpiredClaims/);
@@ -299,7 +299,7 @@ describe('ask: source-code retrieval', () => {
   });
 
   it('honours maxFiles', () => {
-    assert.equal(rankSourceFiles('how does the reaper reclaim a stalled card', { maxFiles: 1 }).length, 1);
+    assert.equal(rankSourceFiles('how does the reaper sweep reclaim an expired lease in the store', { maxFiles: 1 }).length, 1);
   });
 
   it('excerptWindow falls back to the file head when the question has no keyword hits', () => {
@@ -334,7 +334,7 @@ describe('ask: happy path', () => {
       assert.equal(sent.temperature, 0.2);
       assert.equal(sent.messages[0].role, 'system');
       assert.equal(sent.messages[1].role, 'user');
-      assert.equal(sent.messages[1].content, 'How does the reaper reclaim a card?');
+      assert.equal(sent.messages[1].content, 'How does the reaper sweep reclaim an expired lease in the store?');
       // The guardrail + repo pointer are actually present in the system prompt.
       assert.match(sent.messages[0].content, /SCOPE/);
       assert.match(sent.messages[0].content, new RegExp(ASK_REPO_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
