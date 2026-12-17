@@ -46,7 +46,12 @@ import BugReportDialog from './components/BugReportDialog'
 import HeaderHelp from './components/HeaderHelp'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useClaimCoordinator } from './lib/useClaimCoordinator'
-import { hasCurrentBoardSnapshot, type BoardStreamSnapshot } from './lib/boardStream'
+import {
+  formatClaimHeaderSummary,
+  formatStreamError,
+  hasCurrentBoardSnapshot,
+  type BoardStreamSnapshot,
+} from './lib/boardStream'
 import { useVisitCount } from './lib/useVisitCount'
 import { readStoredToken, writeStoredToken } from './lib/authToken'
 import { boardDetailsLocked, colourRefusedMessage, isDetailsLocked, lockIndicator, openKeyFor, readStoredUnlock, UNRECOGNISED_NOTE, writeStoredUnlock, type DetailStatus, type StoredUnlock } from './lib/detailLock'
@@ -83,6 +88,7 @@ export default function App() {
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [streamSnapshot, setStreamSnapshot] = useState<BoardStreamSnapshot | null>(null)
+    const [streamError, setStreamError] = useState<string | null>(null)
 
      // §2.10: which board is shown, and whether we are on the portfolio view.
     const [project, setProject] = useState<string>(initialProject)
@@ -344,6 +350,7 @@ export default function App() {
     setLoading(true)
     setError(null)
     setStreamSnapshot(null)
+    setStreamError(null)
 
     // Apply a single diff event to the local tasks array by upsert.
     // Match on project + id; on removed/archived, drop it.
@@ -380,10 +387,14 @@ export default function App() {
         setTasks(fresh)
         setLoading(false)
         setStreamSnapshot({ project, authEpoch })
+        setStreamError(null)
       },
       onConnectionChange: (up) => {
         // The socket can open before the new subscription has sent its snapshot.
         if (!cancelled && !up) setStreamSnapshot(null)
+      },
+      onError: (reason) => {
+        if (!cancelled) setStreamError(formatStreamError(reason))
       },
     })
 
@@ -1068,15 +1079,17 @@ export default function App() {
               unbound · press enter
              </span>
            )}
-           {agentId && agentDraft.trim() === agentId && (
-             <span
-               className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-muted lg:inline"
-               title={`claim: ${coordinator.lastClaimedId ?? '—'}${coordinator.lastError ? ` · ${coordinator.lastError}` : ''}`}
-             >
-              claim: {coordinator.lastClaimedId ?? '—'}
-               {coordinator.lastError ? ` · ${coordinator.lastError}` : ''}
-             </span>
-           )}
+           {agentId && agentDraft.trim() === agentId && (() => {
+             const claimSummary = formatClaimHeaderSummary(coordinator, streamError)
+             return (
+               <span
+                 className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-muted lg:inline"
+                 title={`claim: ${claimSummary}`}
+               >
+                 claim: {claimSummary}
+               </span>
+             )
+           })()}
            {/* The ONE task count on desktop, first in the identity group. It
                is filter-aware ("X of Y tasks") and reads the same on every
                view, so row 1 does not shift between Board and About; the

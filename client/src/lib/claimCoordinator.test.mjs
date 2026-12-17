@@ -121,9 +121,10 @@ test('leaseRemainingMs returns null for unclaimed tasks and a negative number af
 
 // --- review regressions -------------------------------------------------
 
-test('isLostLeaseError matches the reasons the server actually sends', () => {
+test('isLostLeaseError matches server heartbeat rejections and defensive stall wording', () => {
   // These are the exact strings api.ts throws: `heartbeat failed (409) (<reason>)`
-  // with reason ∈ { not_lease_holder, not_claimed, progress_stalled }. The original pattern used
+  // with reason ∈ { not_lease_holder, not_claimed } from renewLease (plus defensive
+  // progress_stalled). The original pattern used
   // spaces ("not a lease holder"), matched neither, and left the documented
   // drop-the-lease recovery path as dead code.
   assert.equal(coord.isLostLeaseError('heartbeat failed (409) (not_lease_holder)'), true)
@@ -140,7 +141,8 @@ test('isLostLeaseError matches the reasons the server actually sends', () => {
 
   // Stall detection lives on the server (KANBAN_PROGRESS_STALL_MS /
   // KANBAN_STAGE_STALL_MS); needsHeartbeat continues renewing regardless of
-  // last_progress_at and relies on the server `progress_stalled` rejection.
+  // last_progress_at and relies on the reaper clearing ownership so the next
+  // heartbeat gets `not_claimed`.
   const now = Date.now()
   const cfg = { leaseMs: 60000, renewAtFraction: 0.5 }
   const staleProgressTask = heldTask({
