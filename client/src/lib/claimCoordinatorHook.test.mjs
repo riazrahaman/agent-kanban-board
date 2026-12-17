@@ -45,12 +45,19 @@ function mount(props) {
   const slots = []
   let effects = []
   let i = 0
+  let stateChanges = 0
   globalThis.__hooks = {
     useState(init) {
       const k = i++
       if (!(k in slots)) slots[k] = { v: init }
       const s = slots[k]
-      return [s.v, (u) => { s.v = typeof u === 'function' ? u(s.v) : u }]
+      return [s.v, (u) => {
+        const next = typeof u === 'function' ? u(s.v) : u
+        if (!Object.is(s.v, next)) {
+          s.v = next
+          stateChanges += 1
+        }
+      }]
     },
     useRef(init) {
       const k = i++
@@ -63,7 +70,7 @@ function mount(props) {
       if (previous && deps.every((dep, index) => Object.is(dep, previous.deps[index]))) return
       effects.push(() => {
         previous?.cleanup?.()
-        slots[k] = { deps, cleanup: fn() }
+        slots[k] = { isEffect: true, deps, fn, cleanup: fn() }
       })
     },
   }
@@ -74,8 +81,65 @@ function mount(props) {
     effects.forEach((effect) => effect())
     return result
   }
+  const remountEffects = () => {
+    for (const slot of slots) {
+      if (slot?.isEffect) slot.cleanup?.()
+    }
+    for (const slot of slots) {
+      if (slot?.isEffect) slot.cleanup = slot.fn()
+    }
+  }
   render(props)
-  return { render, unmount: () => slots.forEach((slot) => slot.cleanup?.()) }
+  return {
+    render,
+    unmount: () => slots.forEach((slot) => slot.cleanup?.()),
+    remountEffects,
+    stateChanges: () => stateChanges,
+  }
+}
+
+/** Deterministic clock + timer scheduler so tests never rely on wall-clock sleeps. */
+function withFakeClock(t, startMs = 1_700_000_000_000) {
+  let now = startMs
+  let nextId = 1
+  const pending = new Map()
+  const real = {
+    now: Date.now,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  }
+  Date.now = () => now
+  globalThis.setTimeout = (fn, delay = 0) => {
+    const id = nextId++
+    pending.set(id, { at: now + Math.max(0, Number(delay) || 0), fn })
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    pending.delete(id)
+  }
+  t.after(() => {
+    Date.now = real.now
+    globalThis.setTimeout = real.setTimeout
+    globalThis.clearTimeout = real.clearTimeout
+  })
+  const flush = async () => {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
+  }
+  const advance = async (ms) => {
+    now += ms
+    await flush()
+    for (;;) {
+      const due = [...pending.entries()]
+        .filter(([, entry]) => entry.at <= now)
+        .sort((a, b) => a[1].at - b[1].at || a[0] - b[0])
+      if (due.length === 0) break
+      const [id, entry] = due[0]
+      pending.delete(id)
+      entry.fn()
+      await flush()
+    }
+  }
+  return { now: () => now, flush, advance, pendingCount: () => pending.size }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -99,20 +163,24 @@ test('with the stream delivering nothing, the hook claims once and then holds', 
   assert.equal(claims, 1, 'one claim, not one per tick')
 })
 
-test('a lost lease releases the held claim so the next tick claims again', async () => {
+test('a lost lease releases the held claim so the next tick claims again', async (t) => {
+  const clock = withFakeClock(t)
   let claims = 0
   globalThis.__api = {
     nextClaim: async () => {
       claims += 1
       // Lease nearly over so the coordinator heartbeats it on the next tick.
-      return { ...claimedTask(`t${claims}`), claim_lease_ms: 600000, claim_expires_at: new Date(Date.now() + 1000).toISOString() }
+      return { ...claimedTask(`t${claims}`), claim_lease_ms: 600000, claim_expires_at: new Date(clock.now() + 1000).toISOString() }
     },
     heartbeatTask: async () => { throw new Error('heartbeat failed (409) (not_lease_holder)') },
   }
-  const h = mount({ agentId: AGENT, tasks: [], ready: true, intervalMs: 5 })
-  await sleep(60)
-  h.unmount()
-  assert.ok(claims >= 2, `expected a re-claim after the lost lease, got ${claims}`)
+  const h = mount({ agentId: AGENT, tasks: [], ready: true, intervalMs: 5000 })
+  t.after(h.unmount)
+  await clock.flush()
+  assert.equal(claims, 1)
+
+  await clock.advance(5000)
+  assert.equal(claims, 2, 'lost lease on tick 1 immediately allows one re-claim in the same tick')
 })
 
 test('streamUp=false pauses auto-claim', async () => {
@@ -144,28 +212,30 @@ test('an empty task list cannot trigger a claim until the snapshot is ready', as
 })
 
 test('a busy first snapshot prevents auto-claim while allowing heartbeats', async (t) => {
+  const clock = withFakeClock(t)
   let claims = 0
   let heartbeats = 0
   const holding = {
     ...claimedTask('held'),
     claim_lease_ms: 600000,
-    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+    claim_expires_at: new Date(clock.now() + 1000).toISOString(),
   }
   globalThis.__api = {
     nextClaim: async () => claimedTask(`t${++claims}`),
     heartbeatTask: async (id) => {
       heartbeats += 1
-      return claimedTask(id)
+      return { ...claimedTask(id), claim_expires_at: new Date(clock.now() + 600000).toISOString() }
     },
   }
-  const props = { agentId: AGENT, tasks: [holding], intervalMs: 5, ready: false }
+  const props = { agentId: AGENT, tasks: [holding], intervalMs: 5000, ready: false }
   const h = mount(props)
   t.after(h.unmount)
 
-  await sleep(25)
-  assert.ok(heartbeats > 0)
+  await clock.flush()
+  assert.equal(heartbeats, 1)
   h.render({ ...props, ready: true })
-  await sleep(25)
+  await clock.advance(5000)
+  assert.equal(heartbeats, 1)
   assert.equal(claims, 0)
 })
 
@@ -282,6 +352,7 @@ test('an AbortError is silent and transient claim failures still retry', async (
   assert.equal(h.render(props).lastClaimedId, 'recovered')
 })
 test('switching project keeps heartbeating the held card and does not claim a second one', async (t) => {
+  const clock = withFakeClock(t)
   let claims = 0
   const beatProjects = []
   let inBeta = false
@@ -290,7 +361,7 @@ test('switching project keeps heartbeating the held card and does not claim a se
     ...claimedTask('alpha-1'),
     project: 'alpha',
     claim_lease_ms: 200,
-    claim_expires_at: new Date(Date.now() + ttlMs).toISOString(),
+    claim_expires_at: new Date(clock.now() + ttlMs).toISOString(),
   })
   globalThis.__api = {
     nextClaim: async () => {
@@ -303,22 +374,23 @@ test('switching project keeps heartbeating the held card and does not claim a se
       return alphaTask(80)
     },
   }
-  const h = mount({ agentId: AGENT, tasks: [], projects: ['alpha'], intervalMs: 5, ready: true, streamUp: true })
+  const h = mount({ agentId: AGENT, tasks: [], projects: ['alpha'], intervalMs: 50, ready: true, streamUp: true })
   t.after(h.unmount)
-  await sleep(20)
+  await clock.flush()
   // Stream catches up in alpha before user switches to beta.
-  h.render({ agentId: AGENT, tasks: [alphaTask(80)], projects: ['alpha'], intervalMs: 5, ready: true, streamUp: true })
-  await sleep(15)
+  h.render({ agentId: AGENT, tasks: [alphaTask(80)], projects: ['alpha'], intervalMs: 50, ready: true, streamUp: true })
+  await clock.advance(50)
   // User switches to beta: alpha-1 leaves `tasks`, beta has an unclaimed READY card.
   inBeta = true
   const betaReady = {
     id: 'beta-1', project: 'beta', title: 'beta-1', status: 'READY', version: 1,
     assigned_agent: null, claim_expires_at: null,
   }
-  h.render({ agentId: AGENT, tasks: [betaReady], projects: ['beta'], intervalMs: 5, ready: true, streamUp: true })
-  await sleep(60)
+  h.render({ agentId: AGENT, tasks: [betaReady], projects: ['beta'], intervalMs: 50, ready: true, streamUp: true })
+  await clock.advance(50)
+  await clock.advance(50)
   assert.equal(claims, 1, 'must not claim a second card after switching project')
-  assert.ok(beatsAfterSwitch >= 1, `expected heartbeats to continue in alpha after switching to beta, got ${beatsAfterSwitch}`)
+  assert.equal(beatsAfterSwitch, 2, 'each tick after switching to beta heartbeats the held alpha card once')
   assert.ok(beatProjects.every((b) => b.id === 'alpha-1' && b.project === 'alpha'))
 })
 
@@ -543,4 +615,72 @@ test('rebinding clears the old claim, pause, and observed lease window', async (
   assert.equal(h.render(rebound).lastClaimedId, null)
   assert.equal(h.render(rebound).lastError, null)
   assert.equal(beats, 0, 'the old agent’s longer TTL cannot make this lease immediately due')
+})
+
+test('StrictMode double-mount aborts the first pass, discards its late result, and keeps one polling loop', async (t) => {
+  const clock = withFakeClock(t)
+  const pendingClaims = []
+  globalThis.__api = {
+    nextClaim: (_who, opts) => new Promise((resolve) => {
+      pendingClaims.push({ signal: opts.signal, resolve })
+    }),
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5000 }
+  const h = mount(props)
+  t.after(h.unmount)
+
+  assert.equal(pendingClaims.length, 1)
+  assert.equal(pendingClaims[0].signal.aborted, false)
+
+  // Simulate React StrictMode mount -> cleanup -> mount preserving state/refs.
+  h.remountEffects()
+  assert.equal(pendingClaims[0].signal.aborted, true, 'cleanup aborts the first mount request')
+  assert.equal(pendingClaims.length, 2, 'remount immediately starts the second mount request')
+  assert.equal(pendingClaims[1].signal.aborted, false)
+
+  // Even if the aborted first request resolves with a task, it must be ignored.
+  pendingClaims[0].resolve(claimedTask('stale-first-mount'))
+  await clock.flush()
+  assert.equal(h.render(props).lastClaimedId, null)
+
+  // The live second mount resolves cleanly and schedules exactly one timer.
+  pendingClaims[1].resolve({
+    ...claimedTask('live-second-mount'),
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(clock.now() + 600000).toISOString(),
+  })
+  await clock.flush()
+  assert.equal(h.render(props).lastClaimedId, 'live-second-mount')
+  assert.equal(clock.pendingCount(), 1, 'only one polling timer may remain scheduled')
+
+  // Next scheduled tick holds the second-mount claim without issuing another claim.
+  await clock.advance(5000)
+  assert.equal(pendingClaims.length, 2)
+  assert.equal(clock.pendingCount(), 1)
+})
+
+test('no-op polling ticks keep the previous result object reference', async (t) => {
+  const clock = withFakeClock(t)
+  let claims = 0
+  globalThis.__api = {
+    nextClaim: async () => {
+      claims += 1
+      return null
+    },
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5000 }
+  const h = mount(props)
+  t.after(h.unmount)
+
+  await clock.flush()
+  const initialResult = h.render(props)
+  const changesAfterMount = h.stateChanges()
+  assert.equal(claims, 1)
+
+  await clock.advance(5000)
+  await clock.advance(5000)
+  await clock.advance(5000)
+  assert.equal(claims, 4)
+  assert.strictEqual(h.render(props), initialResult, 'idle ticks must not allocate a new result object')
+  assert.equal(h.stateChanges(), changesAfterMount)
 })

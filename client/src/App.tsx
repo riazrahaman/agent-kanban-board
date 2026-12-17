@@ -47,9 +47,9 @@ import HeaderHelp from './components/HeaderHelp'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useClaimCoordinator } from './lib/useClaimCoordinator'
 import {
+  coordinatorStreamFlags,
+  createBoardStreamHandlers,
   formatClaimHeaderSummary,
-  formatStreamError,
-  hasCurrentBoardSnapshot,
   type BoardStreamSnapshot,
 } from './lib/boardStream'
 import { useVisitCount } from './lib/useVisitCount'
@@ -287,13 +287,14 @@ export default function App() {
     // task stream. Pure decisions live in lib/claimCoordinator.ts.
     // Scoped to the visible board: an agent bound while viewing one project
     // should claim from that project, not from the whole portfolio.
+    const streamFlags = coordinatorStreamFlags(loading, streamSnapshot, project, authEpoch)
     const coordinator = useClaimCoordinator({
       agentId: agentId || null,
       tasks,
-      ready: !loading,
+      ready: streamFlags.ready,
       authEpoch,
       projects: project ? [project] : undefined,
-      streamUp: hasCurrentBoardSnapshot(streamSnapshot, project, authEpoch),
+      streamUp: streamFlags.streamUp,
        })
 
     // v2.17.0 (theme-auto): tri-state — 'auto' follows the OS preference and
@@ -380,22 +381,21 @@ export default function App() {
       if (!cancelled && s?.column_colors) applyServerColors(s.column_colors as ColumnColors)
     }
 
+    const { onTasks, onConnectionChange, onError } = createBoardStreamHandlers({
+      project,
+      authEpoch,
+      isCancelled: () => cancelled,
+      setTasks,
+      setLoading,
+      setStreamSnapshot,
+      setStreamError,
+    })
+
     const unsubscribe = subscribeToBoard(applyDiff, applySettings, {
       project: scope,
-      onTasks: (fresh) => {
-        if (cancelled) return
-        setTasks(fresh)
-        setLoading(false)
-        setStreamSnapshot({ project, authEpoch })
-        setStreamError(null)
-      },
-      onConnectionChange: (up) => {
-        // The socket can open before the new subscription has sent its snapshot.
-        if (!cancelled && !up) setStreamSnapshot(null)
-      },
-      onError: (reason) => {
-        if (!cancelled) setStreamError(formatStreamError(reason))
-      },
+      onTasks,
+      onConnectionChange,
+      onError,
     })
 
     return () => {
