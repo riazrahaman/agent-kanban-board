@@ -203,11 +203,11 @@ test('an identity mismatch pauses claims until the agent is rebound', async (t) 
   t.after(h.unmount)
 
   await sleep(25)
-  const paused = h.render({ ...props, projects: ['another-project'], authEpoch: 1 })
+  const paused = h.render(props)
   assert.match(paused.lastError ?? '', /credential-agent/)
   assert.equal(paused.lastClaimedId, null)
   await sleep(25)
-  assert.deepEqual(claims, [AGENT])
+  assert.deepEqual(claims, [AGENT], 'the latch holds: one claim, not one per tick')
 
   h.render({ ...props, agentId: bound })
   await sleep(25)
@@ -391,7 +391,7 @@ test('a project switch during an outage renews the old lease and stays idle afte
   assert.deepEqual(claims, [])
 })
 
-test('a mismatch after a held lease is lost stays paused across a project switch and reconnect', async (t) => {
+test('a mismatch after a held lease is lost retries once per new project scope, then stays paused', async (t) => {
   const claims = []
   const bound = 'bound-agent'
   const nearExpiry = {
@@ -417,14 +417,20 @@ test('a mismatch after a held lease is lost stays paused across a project switch
   const next = { ...props, projects: ['beta'] }
   h.render({ ...next, ready: false, streamUp: false })
   await sleep(25)
+  assert.equal(claims.length, 2, 'no claim before the new scope has a snapshot')
+  // A token may be agent-bound in one project and unbound in another, so a new
+  // scope gets one attempt; the mismatch then latches again.
+  h.render(next)
+  await sleep(25)
+  assert.deepEqual(claims[2], [AGENT, 'beta'])
   assert.match(h.render(next).lastError ?? '', /bound-agent/)
   await sleep(25)
-  assert.equal(claims.length, 2)
+  assert.equal(claims.length, 3)
 
   h.render({ ...next, agentId: bound })
   await sleep(25)
-  assert.deepEqual(claims[2], [bound, 'beta'])
-  assert.equal(claims.length, 3)
+  assert.deepEqual(claims[3], [bound, 'beta'])
+  assert.equal(claims.length, 4)
 })
 
 test('opening a connection after a project switch still requires its snapshot', async (t) => {
@@ -599,4 +605,99 @@ test('a READY card the agent owns is ignored until it re-enters an active stage'
   await sleep(25)
   assert.ok(beats.length >= 1, 'heartbeats resume once the card is active again')
   assert.equal(claims, claimsBefore, 'an active held card blocks claiming again')
+})
+
+test('a trailing-dash id claims as its header form and is not paused as a mismatch', async (t) => {
+  const claims = []
+  globalThis.__api = {
+    // The server takes identity from X-Agent-Id, i.e. the header-safe form.
+    nextClaim: async (who) => { claims.push(who); return { ...claimedTask('t1'), assigned_agent: 'ui-agent' } },
+    heartbeatTask: async (id) => claimedTask(id),
+  }
+  const props = { agentId: 'ui-agent-', tasks: [], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(40)
+  assert.deepEqual(claims, ['ui-agent'], 'one claim, under the id the server sees')
+  const r = h.render(props)
+  assert.equal(r.lastError, null)
+  assert.equal(r.lastClaimedId, 't1')
+})
+
+test('a non-ASCII id claims as its header form and is not paused as a mismatch', async (t) => {
+  const claims = []
+  globalThis.__api = {
+    nextClaim: async (who) => { claims.push(who); return { ...claimedTask('t1'), assigned_agent: '7' } },
+    heartbeatTask: async (id) => ({ ...claimedTask(id), assigned_agent: '7' }),
+  }
+  const props = { agentId: 'агент-7', tasks: [], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(40)
+  assert.deepEqual(claims, ['7'])
+  assert.equal(h.render(props).lastError, null)
+})
+
+test('an id with nothing printable never coordinates', async (t) => {
+  let calls = 0
+  globalThis.__api = {
+    nextClaim: async () => { calls += 1; return null },
+    heartbeatTask: async () => { calls += 1 },
+  }
+  const h = mount({ agentId: 'агент', tasks: [], ready: true, intervalMs: 5 })
+  t.after(h.unmount)
+  await sleep(25)
+  assert.equal(calls, 0, 'never claims as the shared "agent" stand-in')
+})
+
+test('a remount with a stored unclean id recognises its own card and does not leak another', async () => {
+  const claims = []
+  const card = { ...claimedTask('mine'), assigned_agent: 'ui-agent' }
+  globalThis.__api = {
+    nextClaim: async (who) => { claims.push(who); return card },
+    heartbeatTask: async () => card,
+  }
+  const first = mount({ agentId: 'ui-agent-', tasks: [], ready: true, intervalMs: 5 })
+  await sleep(25)
+  first.unmount()
+  assert.equal(claims.length, 1)
+  // Reload: fresh hook state, the stream now shows the card owned by 'ui-agent'.
+  const props = { agentId: 'ui-agent-', tasks: [card], ready: true, intervalMs: 5 }
+  const second = mount(props)
+  await sleep(25)
+  second.unmount()
+  assert.equal(claims.length, 1, 'the remounted hook holds its card instead of claiming another')
+  assert.equal(second.render(props).lastError, null)
+})
+
+test('an identity mismatch pause clears when the board token changes', async (t) => {
+  const claims = []
+  let owner = 'credential-agent'
+  globalThis.__api = {
+    nextClaim: async (who) => { claims.push(who); return { ...claimedTask(`t${claims.length}`), assigned_agent: owner } },
+    heartbeatTask: async (id) => claimedTask(id),
+  }
+  const props = { agentId: AGENT, tasks: [], ready: true, intervalMs: 5, authEpoch: 0 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(25)
+  assert.equal(claims.length, 1)
+  assert.match(h.render(props).lastError ?? '', /credential-agent/)
+
+  // Still mismatched under the new token: exactly one more attempt, then latched.
+  const rotated = { ...props, authEpoch: 1 }
+  h.render(rotated)
+  await sleep(25)
+  assert.equal(claims.length, 2)
+  await sleep(25)
+  assert.equal(claims.length, 2)
+
+  // A token whose identity matches resumes normal claiming.
+  owner = AGENT
+  const fixed = { ...props, authEpoch: 2 }
+  h.render(fixed)
+  await sleep(25)
+  assert.equal(claims.length, 3)
+  assert.equal(h.render(fixed).lastError, null)
+  assert.equal(h.render(fixed).lastClaimedId, 't3')
 })

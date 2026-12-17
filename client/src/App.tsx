@@ -48,7 +48,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { useClaimCoordinator } from './lib/useClaimCoordinator'
 import { hasCurrentBoardSnapshot, type BoardStreamSnapshot } from './lib/boardStream'
 import { useVisitCount } from './lib/useVisitCount'
-import { readStoredToken, writeStoredToken } from './lib/authToken'
+import { bindableAgentId, canonicalAgentId, readStoredToken, writeStoredToken } from './lib/authToken'
 import { boardDetailsLocked, colourRefusedMessage, isDetailsLocked, lockIndicator, openKeyFor, readStoredUnlock, UNRECOGNISED_NOTE, writeStoredUnlock, type DetailStatus, type StoredUnlock } from './lib/detailLock'
 import { filterTasks, isFilterActive, collectHarnesses } from './lib/filterTasks'
 import type { SeverityFilter } from './lib/ownership'
@@ -131,10 +131,14 @@ export default function App() {
     // fired nine auto-claims, eight of them under partial ids ("b", "bu", ...),
     // each one moving a real task to BUILDING with a bogus owner and a live
     // lease. `agentDraft` is what the field shows; `agentId` is what claims.
-    const initialAgent =
-      typeof window === 'undefined' ? '' : localStorage.getItem('kanban.agentId') ?? ''
+    // Bound ids are the header-safe form the server sees (an id stored before
+    // that is cleaned on load); `agentNote` says when the typed id was changed.
+    const initialAgent = canonicalAgentId(
+      typeof window === 'undefined' ? '' : localStorage.getItem('kanban.agentId'),
+    )
     const [agentId, setAgentId] = useState<string>(initialAgent)
     const [agentDraft, setAgentDraft] = useState<string>(initialAgent)
+    const [agentNote, setAgentNote] = useState<string | null>(null)
 
      // The server rejects every mutation without a token, so the operator supplies
     // one here. Deliberately not a build-time env var: Vite inlines those into the
@@ -268,7 +272,11 @@ export default function App() {
       return () => clearTimeout(timer)
     }, [unlock, lockDetails])
     const commitAgent = () => {
-      const next = agentDraft.trim()
+      const { id: next, note } = bindableAgentId(agentDraft)
+      setAgentNote(note)
+      // Nothing bindable (no printable ASCII): keep the current binding.
+      if (note && !next) return
+      if (next !== agentDraft.trim()) setAgentDraft(next)
       if (next === agentId) return
       setAgentId(next)
       if (typeof window !== 'undefined') {
@@ -959,7 +967,8 @@ export default function App() {
                }}
              placeholder="agent id"
              aria-label="Bind this board to an agent id for auto-claim"
-             title="Bind this browser to an agent id to heartbeat + auto-claim its tasks. Press Enter or click away to bind. Empty = monitor only."
+             title={agentNote ?? 'Bind this browser to an agent id to heartbeat + auto-claim its tasks. Press Enter or click away to bind. Empty = monitor only.'}
+             aria-invalid={agentNote && agentDraft.trim() !== agentId ? true : undefined}
              // v3.2.3 (GH #103 follow-up): was `flex-1` (zero flex-basis)
              // below sm, so this got 0 share of the row's shrink deficit and
              // was squeezed to ~76px ("ag") on a real 390px phone while its
@@ -1063,6 +1072,11 @@ export default function App() {
              </span>
             )}
             */}
+           {agentNote && (
+             <span role="status" className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-warn lg:inline" title={agentNote}>
+              {agentNote}
+             </span>
+           )}
            {agentDraft.trim() !== agentId && (
              <span className="hidden font-mono text-[10px] uppercase tracking-wider text-muted lg:inline">
               unbound · press enter
