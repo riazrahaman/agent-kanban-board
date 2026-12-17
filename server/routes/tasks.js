@@ -172,14 +172,14 @@ router.get('/', asyncHandler(async (req, res) => {
   if (authorized instanceof Set) {
     if (project) {
       if (!authorized.has(project)) return res.json([]);
-      return res.json(narrow(store.getTasks(project)));
+      return res.json(store.withStallFieldsAll(narrow(store.getTasks(project))));
     }
-    return res.json(narrow(store.getTasks().filter((t) => authorized.has(t.project))));
+    return res.json(store.withStallFieldsAll(narrow(store.getTasks().filter((t) => authorized.has(t.project)))));
   }
 
   // Master password: a caller with neither a credential nor the unlock gets
   // the summary shape (the scoped branches above always hold a credential).
-  res.json(shapeTasksFor(req, narrow(store.getTasks(project))));
+  res.json(shapeTasksFor(req, store.withStallFieldsAll(narrow(store.getTasks(project)))));
 }));
 
 /**
@@ -241,7 +241,7 @@ router.post('/', asyncHandler(async (req, res) => {
       logWarn('rejection', `POST /api/tasks: ${result.status} ${result.error}`);
       return res.status(result.status).json({ error: result.error, ...(result.reason ? { reason: result.reason } : {}) });
     }
-    return res.status(201).json(result.task);
+    return res.status(201).json(store.withStallFields(result.task));
   };
 
   // Missing header -> unchanged behaviour (the `id` alone is the natural key).
@@ -260,7 +260,7 @@ router.post('/', asyncHandler(async (req, res) => {
   const reservation = beginIdempotentCreate(namespace, idempotencyKey, { bodyHash });
   if (reservation.state === 'replay') {
     res.set('Idempotency-Replayed', 'true');
-    return res.status(201).json(reservation.body);
+    return res.status(201).json(store.withStallFields(reservation.body));
   }
   if (reservation.state === 'reuse') {
     return res.status(409).json({ error: 'idempotency_key_reuse' });
@@ -378,7 +378,7 @@ router.post('/trash/:id/restore', asyncHandler(async (req, res) => {
     logWarn('rejection', `POST /api/tasks/trash/${req.params.id}/restore: ${result.status} ${result.error}`);
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
   }
-  res.status(200).json(result.task);
+  res.status(200).json(store.withStallFields(result.task));
 }));
 
 router.delete('/trash/:id', asyncHandler(async (req, res) => {
@@ -390,7 +390,7 @@ router.delete('/trash/:id', asyncHandler(async (req, res) => {
     logWarn('rejection', `DELETE /api/tasks/trash/${req.params.id}: ${result.status} ${result.error}`);
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
   }
-  res.status(200).json(result.task);
+  res.status(200).json(store.withStallFields(result.task));
 }));
 
 // --- §2.7 fair claim queue (MUST be declared before /:id so Express treats
@@ -468,7 +468,7 @@ router.post('/next-claim', asyncHandler(async (req, res) => {
            : {}),
        });
      }
-     return res.status(200).json(result.task);
+     return res.status(200).json(store.withStallFields(result.task));
      }));
 
 // --- Single task --------------------------------------------------------
@@ -478,7 +478,7 @@ router.get('/:id', asyncHandler(async (req, res) => {
   if (!task || !readScopeAllows(req, task.project)) {
     return res.status(404).json({ error: 'Task not found' });
   }
-  res.json(shapeTaskFor(req, task));
+  res.json(shapeTaskFor(req, store.withStallFields(task)));
 }));
 
 router.delete('/:id', asyncHandler(async (req, res) => {
@@ -490,7 +490,7 @@ router.delete('/:id', asyncHandler(async (req, res) => {
     logWarn('rejection', `DELETE /api/tasks/${req.params.id}: ${result.status} ${result.error}`);
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
   }
-  res.status(200).json(result.task);
+  res.status(200).json(store.withStallFields(result.task));
 }));
 
 router.patch('/:id', asyncHandler(async (req, res) => {
@@ -531,7 +531,7 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     }
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
       }
-  res.status(200).json(result.task);
+  res.status(200).json(store.withStallFields(result.task));
 }));
 
 router.post('/:id/claim', asyncHandler(async (req, res) => {
@@ -581,7 +581,7 @@ router.post('/:id/claim', asyncHandler(async (req, res) => {
     logWarn('rejection', `POST /api/tasks/${req.params.id}/claim: ${result.status} ${result.error}`);
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
       }
-  res.status(200).json(result.task);
+  res.status(200).json(store.withStallFields(result.task));
 }));
 
 /**
@@ -617,7 +617,7 @@ router.post('/:id/assign', asyncHandler(async (req, res) => {
     logWarn('rejection', `POST /api/tasks/${req.params.id}/assign: ${result.status} ${result.error}`);
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
   }
-  res.status(200).json(result.task);
+  res.status(200).json(store.withStallFields(result.task));
 }));
 
 // --- §2.4 lease heartbeat ------------------------------------------------
@@ -656,7 +656,7 @@ router.post('/:id/heartbeat', asyncHandler(async (req, res) => {
       logWarn('rejection', `POST /api/tasks/${req.params.id}/heartbeat: ${result.status} ${result.error}`);
       return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
       }
-     return res.status(200).json(result.task);
+     return res.status(200).json(store.withStallFields(result.task));
       }));
 
 // ENH-08 (v2.8.0): paging read for a task's log/comment history.
@@ -718,7 +718,7 @@ router.post('/:id/logs', asyncHandler(async (req, res) => {
      }
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
        }
-  res.status(200).json(result.task);
+  res.status(200).json(store.withStallFields(result.task));
 }));
 
 router.get('/:id/issues', (req, res) => {
@@ -784,7 +784,7 @@ router.post('/:id/comments', asyncHandler(async (req, res) => {
      }
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
        }
-  res.status(200).json(result.task);
+  res.status(200).json(store.withStallFields(result.task));
 }));
 
 export default router;

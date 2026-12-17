@@ -98,6 +98,59 @@ function stallWindowForStatus(status, stallMs, stageStallMs) {
     : stallMs;
 }
 
+/**
+ * The progress-stall window that applies to THIS card right now, or `null` when
+ * the reaper's stall check does not cover it. This is the single predicate the
+ * sweep in reapExpiredClaims uses, exported so the API (`stall_window_ms` /
+ * `stall_deadline_at`) and the stall_warning sweep can never disagree with the
+ * reclaim itself. Covered means: an active status other than READY_TO_SHIP,
+ * owned AND leased (an ownerless card takes the orphan-grace path instead), and
+ * a positive window for its status (IN_PROGRESS/PLANNING use
+ * KANBAN_PROGRESS_STALL_MS; IN_REVIEW/VALIDATION use KANBAN_STAGE_STALL_MS;
+ * `0` disables either).
+ */
+export function stallWindowMsFor(task, { stallMs = getProgressStallMs(), stageStallMs = getStageStallMs() } = {}) {
+  if (!task || !ACTIVE_STATUS_SET.has(task.status)) return null;
+  if (task.status === STATUSES.READY_TO_SHIP) return null;
+  if (task.assigned_agent === null || task.claim_expires_at === null || task.claim_expires_at === undefined) return null;
+  const windowMs = stallWindowForStatus(task.status, stallMs, stageStallMs);
+  return windowMs > 0 ? windowMs : null;
+}
+
+/**
+ * Epoch ms at which the stall sweep reclaims this card (`last_progress_at` +
+ * its window), or `null` when it is not covered or has no progress stamp.
+ * Heartbeats never move it: they renew `claim_expires_at` only, never
+ * `last_progress_at`.
+ */
+export function stallDeadlineMsFor(task, windows) {
+  const windowMs = stallWindowMsFor(task, windows);
+  if (windowMs === null || !task.last_progress_at) return null;
+  const lastProgMs = Date.parse(task.last_progress_at);
+  if (Number.isNaN(lastProgMs)) return null;
+  return lastProgMs + windowMs;
+}
+
+/**
+ * API decoration: a shallow copy of `task` carrying the derived, never-persisted
+ * `stall_deadline_at` (ISO-8601) and `stall_window_ms`. Both are ALWAYS present
+ * and are `null` together whenever the stall check does not cover the card, so
+ * the client contract is stable.
+ */
+export function withStallFields(task) {
+  if (!task || typeof task !== 'object') return task;
+  const deadlineMs = stallDeadlineMsFor(task);
+  return {
+    ...task,
+    stall_deadline_at: deadlineMs === null ? null : isoFromMs(deadlineMs),
+    stall_window_ms: deadlineMs === null ? null : stallWindowMsFor(task),
+  };
+}
+
+export function withStallFieldsAll(list) {
+  return Array.isArray(list) ? list.map(withStallFields) : list;
+}
+
 export function leaseWindowFor(task) {
   return task.claim_lease_ms ?? getClaimTtlMs();
 }
@@ -372,13 +425,11 @@ export function isoFromMs(ms) {
           return false;
         }
 
-        const effectiveStallMs = stallWindowForStatus(t.status, stallMs, stageStallMs);
-        if (effectiveStallMs > 0 && t.last_progress_at) {
-          const lastProgMs = Date.parse(t.last_progress_at);
-          if (!Number.isNaN(lastProgMs) && nowMs - lastProgMs >= effectiveStallMs) {
-            candidateReasons.set(t, 'progress_stalled');
-            return true;
-          }
+        // Same predicate the API's stall_deadline_at is derived from.
+        const stallDeadlineMs = stallDeadlineMsFor(t, { stallMs, stageStallMs });
+        if (stallDeadlineMs !== null && nowMs >= stallDeadlineMs) {
+          candidateReasons.set(t, 'progress_stalled');
+          return true;
         }
 
         const expiresMs = Date.parse(t.claim_expires_at);

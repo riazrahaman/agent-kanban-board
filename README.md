@@ -632,8 +632,8 @@ All mutations broadcast instantaneously to the open browser dashboard over SSE.
 | `GET` | `/api/tasks/:id` | Get single task details (composite `atlas:task-1` or `?project=` accepted) | Public |
 | `DELETE` | `/api/tasks/:id` | Delete one task | The admin token or a privileged session |
 | `PATCH` | `/api/tasks/:id` | Update task status or fields (`project` is immutable) | Auth + Role gated |
-| `POST` | `/api/tasks/:id/claim` | Claim task for agent (`agent_id` body, optional `lease_ms`) | Auth + Contention gated |
-| `POST` | `/api/tasks/:id/heartbeat` | Renew the claimant's task lease (optional `lease_ms` re-windows it) | Auth required |
+| `POST` | `/api/tasks/:id/claim` | Claim task for agent (`agent_id` body, optional `lease_ms`); the returned card carries `stall_deadline_at` / `stall_window_ms` | Auth + Contention gated |
+| `POST` | `/api/tasks/:id/heartbeat` | Renew the claimant's task lease (optional `lease_ms` re-windows it). Does NOT move `stall_deadline_at`: a heartbeat is not progress | Auth required |
 | `POST` | `/api/agents/:agent_id/heartbeat` | Renew EVERY active lease that agent holds in one call. `?project=` is required for a non-privileged (self) caller and narrows the sweep to that project; a privileged caller may omit it for an all-projects sweep. | Auth required |
 | `POST` | `/api/tasks/:id/logs` | Append operational log entry | Auth required |
 | `GET` | `/api/tasks/:id/logs` | Page a task's logs (`?offset=`/`?limit=`/`?include_spilled=1`); returns `{inline, spilled_count, entries}` | Public |
@@ -656,6 +656,8 @@ All mutations broadcast instantaneously to the open browser dashboard over SSE.
 | `POST` | `/api/bug-reports` | v2.16.0 — send a visitor's bug report / feature request to the owner as one private Telegram message (Turnstile + honeypot + daily/per-IP caps; creates no card and no issue). No board token, no `?project=` | Public (unauthenticated by design) |
 | `GET` | `/api/ask/config` | v3.4.0 — whether Ask-the-Board is configured (`{enabled, gated}`; `provider`, `model` and `scope` are added only when a valid `x-ask-pass` is sent); the console only renders when enabled | Public (limited view) / Shared password (full view) |
 | `POST` | `/api/ask` | v3.4.0 — ask a read-only question about this board. `{question}` behind an `x-ask-pass` password header; never mutates a card, reads the named card's record and logs in-process (redacted by default) | Shared password (not a board token) |
+
+**Derived stall fields on every task body.** Every task the API returns (list, single read, create/PATCH/claim/heartbeat/log responses, and the `task` inside SSE frames) carries two derived, never-persisted fields: `stall_deadline_at` (ISO-8601, = `last_progress_at` + the card's stall window) and `stall_window_ms`. They are set only while the reaper's progress-stall check covers the card (an owned, leased `PLANNING`/`IN_PROGRESS` card on `KANBAN_PROGRESS_STALL_MS`, or `IN_REVIEW`/`VALIDATION` on `KANBAN_STAGE_STALL_MS`), and are both present-but-`null` otherwise (`READY`, `BACKLOG`, `READY_TO_SHIP`, `DONE`, `BLOCKED`, an ownerless card, or a window set to `0`). Progress (claim, log, PATCH, assignment) moves the deadline; a heartbeat never does. The reaper reclaims the card as `progress_stalled` when the clock reaches `stall_deadline_at`.
 
 ---
 
