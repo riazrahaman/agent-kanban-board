@@ -8,6 +8,11 @@
 //   FAKE_HEALTH_BODY     what `curl $HEALTH_URL` prints (unset = curl fails)
 //   FAKE_CI_RUNS         JSON that `gh run list` prints (unset = that call fails)
 //   FAKE_GH_FAIL         when set, every `gh` call fails (exit 1)
+//   FAKE_GH_FAIL_ON      '|'-separated substrings: a `gh` call whose arguments
+//                        contain one of them fails (exit 1); others behave
+//   FAKE_ISSUES          JSON array of {number,title} that `gh issue list`
+//                        returns; its `--jq` filter is applied with the real jq
+//                        (unset = the list is empty)
 // Every fake invocation is appended to $FAKE_LOG. The scripts cap `gh` with
 // coreutils `timeout`; a host without it gets a pass-through shim.
 
@@ -47,7 +52,23 @@ if [ -n "\${FAKE_GH_FAIL+x}" ]; then
   echo "gh: HTTP 502" >&2
   exit 1
 fi
+if [ -n "\${FAKE_GH_FAIL_ON:-}" ]; then
+  IFS='|' read -r -a fail_on <<< "$FAKE_GH_FAIL_ON"
+  for pat in "\${fail_on[@]}"; do
+    case "$*" in
+      *"$pat"*) echo "gh: HTTP 502 ($pat)" >&2; exit 1 ;;
+    esac
+  done
+fi
 case "$*" in
+  "issue list"*)
+    [ -n "\${FAKE_ISSUES+x}" ] || exit 0
+    expr=""
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--jq" ]; then expr="$2"; break; fi
+      shift
+    done
+    if [ -n "$expr" ]; then printf '%s' "$FAKE_ISSUES" | jq -r "$expr"; else printf '%s\n' "$FAKE_ISSUES"; fi ;;
   *commits/main*) printf '%s\\n' "$FAKE_MAIN_SHA" ;;
   *contents/server/package.json*) printf '{"version":"%s"}' "$FAKE_PKG_VERSION" | base64 ;;
   "run list"*)
@@ -88,14 +109,16 @@ function readKv(path) {
 /**
  * Run step `id`'s script. Returns { status, stdout, stderr, outputs, env, files, log }.
  * `files` holds the drift-title / drift-body / drift-close files the step wrote.
+ * `seed` pre-writes such files into $RUNNER_TEMP, as an earlier step would.
  */
-export function runStep(id, env = {}) {
+export function runStep(id, env = {}, seed = {}) {
   const step = stepById(id);
   const dir = mkdtempSync(join(tmpdir(), 'kanban-drift-wf-'));
   const bin = join(dir, 'bin');
   const runnerTemp = join(dir, 'runner');
   mkdirSync(bin);
   mkdirSync(runnerTemp);
+  for (const [name, content] of Object.entries(seed)) writeFileSync(join(runnerTemp, name), content);
   writeFileSync(join(bin, 'gh'), FAKE_GH);
   writeFileSync(join(bin, 'curl'), FAKE_CURL);
   chmodSync(join(bin, 'gh'), 0o755);
@@ -129,7 +152,11 @@ export function runStep(id, env = {}) {
   for (const [k, v] of Object.entries(childEnv)) {
     if (v === undefined) delete childEnv[k];
   }
-  const res = spawnSync('bash', [script], { env: childEnv, encoding: 'utf8' });
+  // GitHub Actions runs a `run:` step with no `shell:` as `bash -e {0}`
+  // (plus --noprofile --norc), so errexit is ON before the script's first line.
+  // Run it the same way, or a script that relies on `set +e` would pass here
+  // and still fail on the runner.
+  const res = spawnSync('bash', ['--noprofile', '--norc', '-e', script], { env: childEnv, encoding: 'utf8' });
   const files = {};
   for (const name of ['drift-title', 'drift-body', 'drift-close']) {
     const p = join(runnerTemp, name);
