@@ -211,7 +211,9 @@ dependencies (`dependencyGate`).
   RELEASES ownership (`assigned_agent`/`claim_expires_at`/`claim_lease_ms` =
   null) so the card returns to the claimable pool; an ownerless active card is
   re-claimable without contention. Privileged, roleless and `agent_id`-less
-  callers never move the lease.
+  callers never move the lease, except that since v3.24.0 a demotion INTO
+  `READY` always releases owner + lease (any caller) and a heartbeat on a
+  `READY` card is refused (`409 not_claimed`). `DONE` keeps its owner.
 
 ### The 409s
 

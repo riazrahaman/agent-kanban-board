@@ -326,9 +326,10 @@ export function isoFromMs(ms) {
         const active = ACTIVE_STATUS_SET.has(t.status);
         if (!active) {
           // READY is not an active status, so the sweep below never sees it —
-          // but a card can be READY WITH an owner: a planner claims READY→PLANNING
-          // (owner + lease set), then a role-gated PATCH drops it back to READY,
-          // a transition that deliberately keeps the lease. Once that lease
+          // but a card can be READY WITH an owner in data written before v3.24.0:
+          // a planner claimed READY→PLANNING (owner + lease set), then a privileged
+          // PATCH dropped it back to READY, which used to keep the lease (since
+          // v3.24.0 patchTask releases on every demotion into READY). Once that lease
           // lapses the card is permanently unclaimable (contention 409, and
           // nextClaim skips owned cards). Reclaim it the moment its lease dies.
           if (

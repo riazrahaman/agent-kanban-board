@@ -103,7 +103,10 @@ CLAIMS & LEASES
   IN_PROGRESS/IN_REVIEW->builder, VALIDATION->reviewer, READY_TO_SHIP->tester,
   DONE->releaser); any other transition (rejections, demotions to READY/BACKLOG)
   RELEASES ownership so the card returns to the claimable pool. Privileged,
-  roleless and agent_id-less callers never move the lease. The new holder's own
+  roleless and agent_id-less callers never move the lease, EXCEPT that since
+  v3.24.0 any demotion INTO READY releases owner + lease whoever makes it, and a
+  heartbeat on a READY card is refused (409 not_claimed); DONE keeps its owner
+  for attribution. The new holder's own
   writes and heartbeats then renew it; stage_owners still records per-stage
   provenance independently.
 
