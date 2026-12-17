@@ -96,8 +96,9 @@ export function isMineHeld(task: Task, agentId: string, nowMs: number): boolean 
  * self-baselining — no per-task timestamps are required.
  *
  * Stall detection lives on the server (KANBAN_PROGRESS_STALL_MS /
- * KANBAN_STAGE_STALL_MS): the client keeps heartbeating and relies on the
- * server's `progress_stalled` rejection via `isLostLeaseError`.
+ * KANBAN_STAGE_STALL_MS): the reaper clears stalled ownership to READY, so the
+ * client keeps heartbeating and relies on the server's `not_claimed` /
+ * `not_lease_holder` rejection via `isLostLeaseError`.
  */
 export function needsHeartbeat(
   task: Task,
@@ -171,11 +172,13 @@ export function shouldAutoClaim(tasks: Task[], agentId: string, nowMs: number): 
 }
 
 /**
- * A heartbeat rejection meaning "this lease is no longer yours". The server
- * reports these as `not_lease_holder` / `not_claimed` and `api.ts` formats them
- * into the thrown message as `heartbeat failed (409) (not_lease_holder)`. Both
- * the underscored wire form and a spaced prose form are matched, so a reworded
- * server message does not silently turn the recovery path back into dead code.
+ * A heartbeat rejection meaning "this lease is no longer yours". `renewLease`
+ * reports these as `not_lease_holder` / `not_claimed` (a stall reclaim clears
+ * ownership so the next heartbeat gets `not_claimed`), and `api.ts` formats
+ * them into the thrown message as `heartbeat failed (409) (not_lease_holder)`.
+ * Both the underscored wire form and a spaced prose form (plus
+ * `progress_stalled` defensively) are matched, so a reworded server message
+ * does not silently turn the recovery path back into dead code.
  */
 export const LOST_LEASE_PATTERN =
   /not[ _]?(a[ _])?lease[ _]?holder|not[ _]?claimed|no[ _]?active[ _]?lease|progress[ _]?stalled/i
@@ -253,7 +256,7 @@ export function leaseKey(project: string, id: string): string {
 /**
  * Records or refreshes a held lease from a `nextClaim` or `heartbeatTask`
  * response. A successful response establishes a lease even if its deadline is
- * missing. Stream snapshots use their actual deadlines during reconciliation.
+ * missing; one whose card is not this agent's active claim drops it. Stream snapshots use their actual deadlines during reconciliation.
  */
 export function recordHeldLease(
   held: ReadonlyMap<string, HeldLease>,
@@ -267,6 +270,11 @@ export function recordHeldLease(
   const fallbackMs = task.claim_lease_ms ?? observedLeaseMs ?? DEFAULT_LEASE_MS
   const entry = heldLeaseFromTask(task, agentId, nowMs, fallbackMs)
   if (entry) next.set(leaseKey(entry.project, entry.id), entry)
+  // A response that is no longer a claim (a heartbeat answered with the card
+  // already moved to DONE/READY) releases the entry. Leaving the old copy in
+  // place kept heartbeating it and blocked claiming until it expired, and
+  // with the stream down nothing else would ever correct it.
+  else next.delete(leaseKey(task.project, task.id))
   return next
 }
 
