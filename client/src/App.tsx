@@ -46,9 +46,14 @@ import BugReportDialog from './components/BugReportDialog'
 import HeaderHelp from './components/HeaderHelp'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useClaimCoordinator } from './lib/useClaimCoordinator'
-import { hasCurrentBoardSnapshot, type BoardStreamSnapshot } from './lib/boardStream'
+import {
+  coordinatorStreamFlags,
+  createBoardStreamHandlers,
+  formatClaimHeaderSummary,
+  type BoardStreamSnapshot,
+} from './lib/boardStream'
 import { useVisitCount } from './lib/useVisitCount'
-import { readStoredToken, writeStoredToken } from './lib/authToken'
+import { agentBindingLabels, bindableAgentId, canonicalAgentId, readStoredToken, writeStoredToken } from './lib/authToken'
 import { boardDetailsLocked, colourRefusedMessage, isDetailsLocked, lockIndicator, openKeyFor, readStoredUnlock, UNRECOGNISED_NOTE, writeStoredUnlock, type DetailStatus, type StoredUnlock } from './lib/detailLock'
 import { filterTasks, isFilterActive, collectHarnesses } from './lib/filterTasks'
 import type { SeverityFilter } from './lib/ownership'
@@ -83,6 +88,7 @@ export default function App() {
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [streamSnapshot, setStreamSnapshot] = useState<BoardStreamSnapshot | null>(null)
+    const [streamError, setStreamError] = useState<string | null>(null)
 
      // §2.10: which board is shown, and whether we are on the portfolio view.
     const [project, setProject] = useState<string>(initialProject)
@@ -131,10 +137,14 @@ export default function App() {
     // fired nine auto-claims, eight of them under partial ids ("b", "bu", ...),
     // each one moving a real task to BUILDING with a bogus owner and a live
     // lease. `agentDraft` is what the field shows; `agentId` is what claims.
-    const initialAgent =
-      typeof window === 'undefined' ? '' : localStorage.getItem('kanban.agentId') ?? ''
+    // Bound ids are the header-safe form the server sees (an id stored before
+    // that is cleaned on load); `agentNote` says when the typed id was changed.
+    const initialAgent = canonicalAgentId(
+      typeof window === 'undefined' ? '' : localStorage.getItem('kanban.agentId'),
+    )
     const [agentId, setAgentId] = useState<string>(initialAgent)
     const [agentDraft, setAgentDraft] = useState<string>(initialAgent)
+    const [agentNote, setAgentNote] = useState<string | null>(null)
 
      // The server rejects every mutation without a token, so the operator supplies
     // one here. Deliberately not a build-time env var: Vite inlines those into the
@@ -268,7 +278,11 @@ export default function App() {
       return () => clearTimeout(timer)
     }, [unlock, lockDetails])
     const commitAgent = () => {
-      const next = agentDraft.trim()
+      const { id: next, note } = bindableAgentId(agentDraft)
+      setAgentNote(note)
+      // Nothing bindable (no printable ASCII): keep the current binding.
+      if (note && !next) return
+      if (next !== agentDraft.trim()) setAgentDraft(next)
       if (next === agentId) return
       setAgentId(next)
       if (typeof window !== 'undefined') {
@@ -281,13 +295,15 @@ export default function App() {
     // task stream. Pure decisions live in lib/claimCoordinator.ts.
     // Scoped to the visible board: an agent bound while viewing one project
     // should claim from that project, not from the whole portfolio.
+    const streamFlags = coordinatorStreamFlags(loading, streamSnapshot, project, authEpoch)
+    const agentLabels = agentBindingLabels(agentDraft, agentId, agentNote)
     const coordinator = useClaimCoordinator({
       agentId: agentId || null,
       tasks,
-      ready: !loading,
+      ready: streamFlags.ready,
       authEpoch,
       projects: project ? [project] : undefined,
-      streamUp: hasCurrentBoardSnapshot(streamSnapshot, project, authEpoch),
+      streamUp: streamFlags.streamUp,
        })
 
     // v2.17.0 (theme-auto): tri-state — 'auto' follows the OS preference and
@@ -344,6 +360,7 @@ export default function App() {
     setLoading(true)
     setError(null)
     setStreamSnapshot(null)
+    setStreamError(null)
 
     // Apply a single diff event to the local tasks array by upsert.
     // Match on project + id; on removed/archived, drop it.
@@ -373,18 +390,21 @@ export default function App() {
       if (!cancelled && s?.column_colors) applyServerColors(s.column_colors as ColumnColors)
     }
 
+    const { onTasks, onConnectionChange, onError } = createBoardStreamHandlers({
+      project,
+      authEpoch,
+      isCancelled: () => cancelled,
+      setTasks,
+      setLoading,
+      setStreamSnapshot,
+      setStreamError,
+    })
+
     const unsubscribe = subscribeToBoard(applyDiff, applySettings, {
       project: scope,
-      onTasks: (fresh) => {
-        if (cancelled) return
-        setTasks(fresh)
-        setLoading(false)
-        setStreamSnapshot({ project, authEpoch })
-      },
-      onConnectionChange: (up) => {
-        // The socket can open before the new subscription has sent its snapshot.
-        if (!cancelled && !up) setStreamSnapshot(null)
-      },
+      onTasks,
+      onConnectionChange,
+      onError,
     })
 
     return () => {
@@ -952,14 +972,19 @@ export default function App() {
             <input
              type="text"
              value={agentDraft}
-             onChange={(e) => setAgentDraft(e.target.value)}
+             onChange={(e) => {
+               setAgentDraft(e.target.value)
+               // A note describes the last commit; an edit makes it stale.
+               if (agentNote) setAgentNote(null)
+             }}
              onBlur={commitAgent}
              onKeyDown={(e) => {
                if (e.key === 'Enter') commitAgent()
                }}
              placeholder="agent id"
              aria-label="Bind this board to an agent id for auto-claim"
-             title="Bind this browser to an agent id to heartbeat + auto-claim its tasks. Press Enter or click away to bind. Empty = monitor only."
+             title={agentNote ?? 'Bind this browser to an agent id to heartbeat + auto-claim its tasks. Press Enter or click away to bind. Empty = monitor only.'}
+             aria-invalid={agentNote && agentDraft.trim() !== agentId ? true : undefined}
              // v3.2.3 (GH #103 follow-up): was `flex-1` (zero flex-basis)
              // below sm, so this got 0 share of the row's shrink deficit and
              // was squeezed to ~76px ("ag") on a real 390px phone while its
@@ -1063,20 +1088,27 @@ export default function App() {
              </span>
             )}
             */}
-           {agentDraft.trim() !== agentId && (
+           {agentLabels.note && (
+             <span role="status" className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-warn lg:inline" title={agentLabels.note}>
+              {agentLabels.note}
+             </span>
+           )}
+           {agentLabels.unbound && (
              <span className="hidden font-mono text-[10px] uppercase tracking-wider text-muted lg:inline">
               unbound · press enter
              </span>
            )}
-           {agentId && agentDraft.trim() === agentId && (
-             <span
-               className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-muted lg:inline"
-               title={`claim: ${coordinator.lastClaimedId ?? '—'}${coordinator.lastError ? ` · ${coordinator.lastError}` : ''}`}
-             >
-              claim: {coordinator.lastClaimedId ?? '—'}
-               {coordinator.lastError ? ` · ${coordinator.lastError}` : ''}
-             </span>
-           )}
+           {agentLabels.bound && (() => {
+             const claimSummary = formatClaimHeaderSummary(coordinator, streamError)
+             return (
+               <span
+                 className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-muted lg:inline"
+                 title={`claim: ${claimSummary}`}
+               >
+                 claim: {claimSummary}
+               </span>
+             )
+           })()}
            {/* The ONE task count on desktop, first in the identity group. It
                is filter-aware ("X of Y tasks") and reads the same on every
                view, so row 1 does not shift between Board and About; the
