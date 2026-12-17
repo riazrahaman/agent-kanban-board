@@ -53,7 +53,7 @@ import {
   type BoardStreamSnapshot,
 } from './lib/boardStream'
 import { useVisitCount } from './lib/useVisitCount'
-import { bindableAgentId, canonicalAgentId, readStoredToken, writeStoredToken } from './lib/authToken'
+import { agentBindingLabels, bindableAgentId, canonicalAgentId, readStoredToken, writeStoredToken } from './lib/authToken'
 import { boardDetailsLocked, colourRefusedMessage, isDetailsLocked, lockIndicator, openKeyFor, readStoredUnlock, UNRECOGNISED_NOTE, writeStoredUnlock, type DetailStatus, type StoredUnlock } from './lib/detailLock'
 import { filterTasks, isFilterActive, collectHarnesses } from './lib/filterTasks'
 import type { SeverityFilter } from './lib/ownership'
@@ -296,6 +296,7 @@ export default function App() {
     // Scoped to the visible board: an agent bound while viewing one project
     // should claim from that project, not from the whole portfolio.
     const streamFlags = coordinatorStreamFlags(loading, streamSnapshot, project, authEpoch)
+    const agentLabels = agentBindingLabels(agentDraft, agentId, agentNote)
     const coordinator = useClaimCoordinator({
       agentId: agentId || null,
       tasks,
@@ -971,7 +972,11 @@ export default function App() {
             <input
              type="text"
              value={agentDraft}
-             onChange={(e) => setAgentDraft(e.target.value)}
+             onChange={(e) => {
+               setAgentDraft(e.target.value)
+               // A note describes the last commit; an edit makes it stale.
+               if (agentNote) setAgentNote(null)
+             }}
              onBlur={commitAgent}
              onKeyDown={(e) => {
                if (e.key === 'Enter') commitAgent()
@@ -1083,17 +1088,17 @@ export default function App() {
              </span>
             )}
             */}
-           {agentNote && (
-             <span role="status" className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-warn lg:inline" title={agentNote}>
-              {agentNote}
+           {agentLabels.note && (
+             <span role="status" className="hidden max-w-[12rem] truncate font-mono text-[10px] uppercase tracking-wider text-warn lg:inline" title={agentLabels.note}>
+              {agentLabels.note}
              </span>
            )}
-           {agentDraft.trim() !== agentId && (
+           {agentLabels.unbound && (
              <span className="hidden font-mono text-[10px] uppercase tracking-wider text-muted lg:inline">
               unbound · press enter
              </span>
            )}
-           {agentId && agentDraft.trim() === agentId && (() => {
+           {agentLabels.bound && (() => {
              const claimSummary = formatClaimHeaderSummary(coordinator, streamError)
              return (
                <span

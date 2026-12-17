@@ -6,6 +6,7 @@ import {
   claimBackoffTicks,
   dropHeldLease,
   effectiveTasks,
+  hasActiveClaim,
   heartbeatTargets,
   isClaimBackoffError,
   isLostLeaseError,
@@ -197,7 +198,17 @@ export function useClaimCoordinator({
       let claimedId: string | null = null
       let claimError = pauseRef.current?.message ?? null
       const backoffKey = `${who}\0${project ?? ''}\0${authEpoch}`
-      if (backoffRef.current?.key !== backoffKey) {
+      // Holding an active card means the agent is working, not waiting on the
+      // limit: drop the streak and its "retrying" message, so the header does
+      // not count down over a working agent and the next limit starts from the
+      // first step. Deliberately independent of streamUp/ready, which pause
+      // the claim without meaning the agent has work.
+      const holdingNow = hasActiveClaim(
+        effectiveTasks(withoutDroppedLeases(tasksRef.current, droppedRef.current), heldRef.current),
+        who,
+        Date.now(),
+      )
+      if (backoffRef.current?.key !== backoffKey || (holdingNow && backoffRef.current.failures > 0)) {
         backoffRef.current = { key: backoffKey, failures: 0, skipTicks: 0, message: null }
       }
       const backoff = backoffRef.current
