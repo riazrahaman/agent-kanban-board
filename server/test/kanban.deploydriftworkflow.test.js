@@ -425,14 +425,31 @@ describe('deploy-drift workflow: open and close steps', { skip: !canRunScripts &
   });
 
   it('closes EVERY open "Deploy drift:" issue, commenting on each, and nothing else', () => {
+    // Lookalikes must survive: the match is a case-SENSITIVE prefix that
+    // INCLUDES the colon. #14 would be closed by a case-insensitive substring
+    // match, #15 by a prefix without the colon.
     const res = runStep(
       'close',
-      { FAKE_ISSUES: issues([11, 'Deploy drift: live v3.22.1, latest tag v3.23.0'], [12, 'unrelated ops issue'], [13, 'Deploy drift: CI failure on main at aaaaaaa, deploy skipped']) },
+      {
+        FAKE_ISSUES: issues(
+          [11, 'Deploy drift: live v3.22.1, latest tag v3.23.0'],
+          [12, 'unrelated ops issue'],
+          [13, 'Deploy drift: CI failure on main at aaaaaaa, deploy skipped'],
+          [14, 'Fix deploy drift: docs'],
+          [15, 'Deploy drift'],
+        ),
+      },
       { 'drift-close': 'back in sync' },
     );
     assert.equal(res.status, 0, res.stderr);
-    assert.deepEqual(ghCalls(res, 'comment').map((l) => l.split(' ')[3]), ['11', '13']);
-    assert.deepEqual(ghCalls(res, 'close').map((l) => l.split(' ')[3]), ['11', '13']);
+    const commented = ghCalls(res, 'comment').map((l) => l.split(' ')[3]);
+    const closed = ghCalls(res, 'close').map((l) => l.split(' ')[3]);
+    assert.deepEqual(commented, ['11', '13']);
+    assert.deepEqual(closed, ['11', '13']);
+    for (const lookalike of ['12', '14', '15']) {
+      assert.ok(!commented.includes(lookalike), `issue #${lookalike} must not be commented on`);
+      assert.ok(!closed.includes(lookalike), `issue #${lookalike} must not be closed`);
+    }
     for (const line of ghCalls(res, 'close')) assert.match(line, /--reason completed$/);
   });
 
