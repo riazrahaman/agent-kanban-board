@@ -381,7 +381,9 @@ test('contract: LOST_LEASE_PATTERN classifies every 409 reason/error emitted by 
     .map((m) => ({ error: m[1], reason: m[2] }))
   assert.deepEqual(
     cases.map((c) => c.reason).sort(),
-    ['not_claimed', 'not_lease_holder'],
+    // v3.24.0: `not_claimed` is emitted twice (no owner, and a READY card in the
+    // claimable pool); both are lost-lease signals the client already handles.
+    ['not_claimed', 'not_claimed', 'not_lease_holder'],
   )
 
   const realFetch = globalThis.fetch

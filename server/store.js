@@ -822,7 +822,8 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
       // rejector must never hold the card they rejected (transferring to them
       // would 409-block the rightful worker until lease death). Privileged,
       // roleless and agent_id-less callers are untouched: lifecycle repair
-      // keeps the old keep-the-owner semantics.
+      // keeps the old keep-the-owner semantics (except a demotion into READY,
+      // which always releases — see below).
       if (nextStatus !== wasStatus && actor && role && !isPrivilegedRole(role)) {
         const actorRole = role.toLowerCase() === 'validator' ? 'tester' : role.toLowerCase();
         if (STAGE_OWNER_ROLE[nextStatus] === actorRole) {
@@ -833,6 +834,17 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
           candidate.claim_expires_at = null;
           candidate.claim_lease_ms = null;
         }
+      }
+
+      // v3.24.0: READY is the claimable pool, so a demotion INTO READY always
+      // releases owner + lease, whoever makes it (privileged and roleless
+      // callers included). Leaving a stale owner on a READY card blocked every
+      // other agent's claim with a contention 409 until the lease lapsed.
+      // DONE is deliberately NOT released here: the owner stays for attribution.
+      if (nextStatus === STATUSES.READY && wasStatus !== STATUSES.READY) {
+        candidate.assigned_agent = null;
+        candidate.claim_expires_at = null;
+        candidate.claim_lease_ms = null;
       }
      }
 
@@ -953,7 +965,10 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
     // long review could start with a nearly-expired lease. Same holder-only rule
     // as appendLog: any agent may patch fields on a task, so a non-holder must
     // never inherit or extend someone else's claim.
+    // v3.24.0: never on a READY card — a stale owner left on one (legacy data)
+    // must not be able to write it back to life.
     if (
+      candidate.status !== STATUSES.READY &&
       candidate.assigned_agent &&
       candidate.assigned_agent === caller.agent_id &&
       candidate.claim_expires_at
@@ -1504,6 +1519,12 @@ export async function renewLease(id, agentId, { caller = {}, project: projectArg
     if (!task.assigned_agent) {
       return { error: 'Task is not claimed', status: 409, reason: 'not_claimed' };
      }
+    // v3.24.0: a READY card is in the claimable pool. A stale owner left on
+    // one (legacy data, pre-v3.24.0 demotion) must not heartbeat it back to
+    // life; the agent has to claim it again like everyone else.
+    if (task.status === STATUSES.READY) {
+      return { error: 'Task is READY (unclaimed); claim it instead of renewing', status: 409, reason: 'not_claimed' };
+    }
 
        // A non-privileged caller must be the current holder. Privilege must be
     // DERIVED FROM THE CREDENTIAL (callerIsPrivileged), never the self-asserted
