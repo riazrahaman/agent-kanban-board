@@ -29,7 +29,8 @@ name: Deploy drift
 # for the deploy would therefore wait for a deploy that is waiting for this
 # run (a deadlock that ends in a false "slow deploy"), and a red run here would
 # make Railway SKIP the deploy. So this job finishes in seconds and never exits
-# non-zero because of deploy state; its close step is non-fatal too.
+# non-zero because of deploy state; its close step is non-fatal too, and the
+# safety-net run's open step is non-fatal for the same reason (see below).
 #
 # Verifying that a GREEN push actually went live is left to the in-app monitor
 # (server/deployDrift.js: a check every 2 h plus one recheck just after the
@@ -45,9 +46,17 @@ name: Deploy drift
 # undeployed; a red push that bumps no version reads `match` with live == main.
 # Neither may auto-close the issue. Unreadable CI state leaves it open.
 #
+# Closing is housekeeping: the close step closes EVERY open `Deploy drift:`
+# issue (a duplicate from overlapping runs included) and never fails the run.
+#
 # A drift is REPORTED, never raised as a CI failure: a red run here would be
 # indistinguishable from the workflow itself being broken. The job only fails on
-# an unexpected error (an unparseable payload, a gh failure while filing).
+# an unexpected error: an unparseable payload (an unknown deploy_drift.status),
+# or a failure to file the issue on the CI-FAILURE path, where that deploy is
+# already skipped and a silent miss would hide it. On the safety-net path a
+# failure to file is a warning only: a scheduled or dispatched run's check
+# suite sits on main's tip, and a red one could make Railway skip a deploy
+# that is waiting on it.
 #
 # Every `gh` call is capped with `timeout`, every `curl` with --connect-timeout
 # and --max-time, so the worst case stays well inside `timeout-minutes`.
@@ -379,50 +388,85 @@ jobs:
           esac
 
       - name: Open or update the drift issue
+        id: open
         if: env.DRIFT_ACTION == 'open'
+        # FATAL ONLY ON THE CI-FAILURE PATH. A ci_failure run follows a red CI
+        # whose deploy is already skipped, so failing to file the issue must be
+        # loud (a red run is the only signal left). A safety_net run (schedule or
+        # dispatch) attaches its check suite to main's tip, which a Railway deploy
+        # may be WAITING on (`checkSuites: true`): a red run there would SKIP that
+        # deploy. So on safety_net any filing failure is a warning and exit 0.
+        env:
+          DRIFT_MODE: ${{ steps.trigger.outputs.mode }}
         run: |
-          set -euo pipefail
-          title="$(cat "$RUNNER_TEMP/drift-title")"
+          # The filing itself runs under `set -e` in a subshell that is NOT a
+          # condition (`if ( ... )` or `( ... ) ||` would switch `set -e` off and
+          # let a failed lookup fall through to filing a duplicate issue).
+          set +e
+          (
+            set -euo pipefail
+            title="$(cat "$RUNNER_TEMP/drift-title")"
 
-          # The label must exist before it can be applied (idempotent).
-          timeout "$GH_TIMEOUT_S" gh api "repos/${GH_REPO}/labels/${DRIFT_LABEL}" >/dev/null 2>&1 \
-            || timeout "$GH_TIMEOUT_S" gh label create "$DRIFT_LABEL" --color FBCA04 --description "operator / deployment" >/dev/null
+            # The label must exist before it can be applied (idempotent).
+            timeout "$GH_TIMEOUT_S" gh api "repos/${GH_REPO}/labels/${DRIFT_LABEL}" >/dev/null 2>&1 \
+              || timeout "$GH_TIMEOUT_S" gh label create "$DRIFT_LABEL" --color FBCA04 --description "operator / deployment" >/dev/null
 
-          # ONE issue: every path titles it "Deploy drift: ...", so the lookup
-          # finds it whichever branch filed it.
-          existing="$(timeout "$GH_TIMEOUT_S" gh issue list --label "$DRIFT_LABEL" --state open --limit 100 \
-            --json number,title \
-            --jq '[.[] | select(.title | startswith("Deploy drift:"))][0].number // empty')"
+            # ONE issue: every path titles it "Deploy drift: ...", so the lookup
+            # finds it whichever branch filed it.
+            existing="$(timeout "$GH_TIMEOUT_S" gh issue list --label "$DRIFT_LABEL" --state open --limit 100 \
+              --json number,title \
+              --jq '[.[] | select(.title | startswith("Deploy drift:"))][0].number // empty')"
 
-          if [ -n "$existing" ]; then
-            echo "Updating existing deployment-drift issue #${existing}"
-            timeout "$GH_TIMEOUT_S" gh issue comment "$existing" --body-file "$RUNNER_TEMP/drift-body"
-            timeout "$GH_TIMEOUT_S" gh issue edit "$existing" --title "$title"
-          else
-            echo "Opening a new deployment-drift issue"
-            timeout "$GH_TIMEOUT_S" gh issue create --title "$title" --label "$DRIFT_LABEL" --body-file "$RUNNER_TEMP/drift-body"
+            if [ -n "$existing" ]; then
+              echo "Updating existing deployment-drift issue #${existing}"
+              timeout "$GH_TIMEOUT_S" gh issue comment "$existing" --body-file "$RUNNER_TEMP/drift-body"
+              timeout "$GH_TIMEOUT_S" gh issue edit "$existing" --title "$title"
+            else
+              echo "Opening a new deployment-drift issue"
+              timeout "$GH_TIMEOUT_S" gh issue create --title "$title" --label "$DRIFT_LABEL" --body-file "$RUNNER_TEMP/drift-body"
+            fi
+          )
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            exit 0
           fi
+          if [ "${DRIFT_MODE:-}" = "safety_net" ]; then
+            echo "::warning::could not open or update the drift issue (exit $rc). Safety-net run: non-fatal, so this run's check suite cannot make Railway skip a waiting deploy."
+            exit 0
+          fi
+          echo "::error::could not open or update the drift issue (exit $rc, mode '${DRIFT_MODE:-unset}'). The deploy is skipped and nothing records it."
+          exit "$rc"
 
       - name: Close the drift issue when back in sync
+        id: close
         # Guarded on the REASON, never on `status == 'in_sync'`: see the health step.
         if: env.DRIFT_ACTION == 'close' && (env.DRIFT_REASON == 'match' || env.DRIFT_REASON == 'running_ahead')
         # Non-fatal: on the CI-success path this step runs inside the check
         # suite Railway is waiting on, and a red run would SKIP the deploy.
         # Closing an issue is housekeeping; failing to is only a warning.
+        # Closes EVERY open "Deploy drift:" issue, so a duplicate left by
+        # overlapping runs (one queue per event type) is closed too.
         run: |
           set -uo pipefail
-          existing="$(timeout "$GH_TIMEOUT_S" gh issue list --label "$DRIFT_LABEL" --state open --limit 100 \
+          numbers="$(timeout "$GH_TIMEOUT_S" gh issue list --label "$DRIFT_LABEL" --state open --limit 100 \
             --json number,title \
-            --jq '[.[] | select(.title | startswith("Deploy drift:"))][0].number // empty')" || {
+            --jq '.[] | select(.title | startswith("Deploy drift:")) | .number')" || {
             echo "::warning::could not list open drift issues; nothing closed."
             exit 0
           }
-          if [ -z "$existing" ]; then
+          if [ -z "$numbers" ]; then
             echo "No open deployment-drift issue; nothing to close."
             exit 0
           fi
-          timeout "$GH_TIMEOUT_S" gh issue comment "$existing" --body-file "$RUNNER_TEMP/drift-close" \
-            || echo "::warning::could not comment on drift issue #${existing}"
-          timeout "$GH_TIMEOUT_S" gh issue close "$existing" --reason completed \
-            || echo "::warning::could not close drift issue #${existing}"
+          for existing in $numbers; do
+            if ! [[ "$existing" =~ ^[0-9]+$ ]]; then
+              echo "::warning::skipping unexpected issue number '${existing}'"
+              continue
+            fi
+            echo "Closing deployment-drift issue #${existing}"
+            timeout "$GH_TIMEOUT_S" gh issue comment "$existing" --body-file "$RUNNER_TEMP/drift-close" \
+              || echo "::warning::could not comment on drift issue #${existing}"
+            timeout "$GH_TIMEOUT_S" gh issue close "$existing" --reason completed \
+              || echo "::warning::could not close drift issue #${existing}"
+          done
           exit 0
