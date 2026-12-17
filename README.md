@@ -178,7 +178,7 @@ The board features pluggable persistence:
    | `KANBAN_ARCHIVE_AFTER_DAYS` | `30` | Age after which `DONE` tasks archive (`0` disables). |
    | `KANBAN_TRASH_DAYS` | `30` | Age after which soft-deleted tasks are permanently removed from the trash sink (`0` disables the sweep; trash rows persist until then). |
    | `KANBAN_TELEGRAM_BOT_TOKEN` / `KANBAN_TELEGRAM_CHAT_ID` | *(unset)* | Both required to enable Telegram alerts when the lease reaper returns a task to `READY`. Off when either is unset. |
-   | `KANBAN_NOTIFY_EVENTS` | `lease_expired,orphan_normalized` | Which reclaim reasons alert. |
+   | `KANBAN_NOTIFY_EVENTS` | `lease_expired,orphan_normalized,progress_stalled,stall_warning` | Which reclaim reasons alert, plus `stall_warning` (the early warning at 80% of a card's stall window, before any reclaim). |
    | `KANBAN_NOTIFY_PROJECTS` | *(all)* | Optional project allow-list for alerts. |
    | `KANBAN_NOTIFY_INCLUDE_DESC` | `true` | Include a truncated task description in the alert. |
    | `KANBAN_NOTIFY_MIN_INTERVAL_MS` | `1000` | Minimum gap between Telegram alerts. |
@@ -658,6 +658,8 @@ All mutations broadcast instantaneously to the open browser dashboard over SSE.
 | `POST` | `/api/ask` | v3.4.0 — ask a read-only question about this board. `{question}` behind an `x-ask-pass` password header; never mutates a card, reads the named card's record and logs in-process (redacted by default) | Shared password (not a board token) |
 
 **Derived stall fields on every task body.** Every task the API returns (list, single read, create/PATCH/claim/heartbeat/log responses, and the `task` inside SSE frames) carries two derived, never-persisted fields: `stall_deadline_at` (ISO-8601, = `last_progress_at` + the card's stall window) and `stall_window_ms`. They are set only while the reaper's progress-stall check covers the card (an owned, leased `PLANNING`/`IN_PROGRESS` card on `KANBAN_PROGRESS_STALL_MS`, or `IN_REVIEW`/`VALIDATION` on `KANBAN_STAGE_STALL_MS`), and are both present-but-`null` otherwise (`READY`, `BACKLOG`, `READY_TO_SHIP`, `DONE`, `BLOCKED`, an ownerless card, or a window set to `0`). Progress (claim, log, PATCH, assignment) moves the deadline; a heartbeat never does. The reaper reclaims the card as `progress_stalled` when the clock reaches `stall_deadline_at`.
+
+**`stall_warning` event.** When a covered card reaches 80% of its stall window without progress, the reaper sweep emits ONE `stall_warning` for that card per window, on the same channel as a reclaim: an SSE frame `event: task.stall_warning` (`{kind:"stall_warning", task, project, actor:"system", reason:"stall_warning", ts}`, the `task` carrying `stall_deadline_at`), the Telegram notifier (in the default `KANBAN_NOTIFY_EVENTS`), outbound webhooks and the audit stream. It is a signal, not a write: the card's `version`, `updated` and `last_progress_at` do not change. Later sweeps in the same window stay silent; progress (claim, log, PATCH, assignment) re-arms it for the next window, a heartbeat does not. A card first seen at or past its deadline is reclaimed instead of warned. The dedupe is in memory, so a restart can re-send one warning for a card already past 80%.
 
 ---
 

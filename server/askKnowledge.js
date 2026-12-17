@@ -103,6 +103,11 @@ CLAIMS & LEASES
   covers the card (owned + leased PLANNING/IN_PROGRESS on KANBAN_PROGRESS_STALL_MS, or
   IN_REVIEW/VALIDATION on KANBAN_STAGE_STALL_MS) and are null otherwise. A heartbeat never
   moves stall_deadline_at; only progress (claim, log, PATCH, assignment) does.
+- stall_warning: at 80% of a covered card's stall window without progress, the reaper sweep
+  emits ONE stall_warning event per card per window (SSE task.stall_warning, Telegram
+  notifier, webhooks, audit). It is NOT a write and NOT progress (no version/updated/
+  last_progress_at change), is not repeated by later sweeps, and is re-armed only by
+  progress. A card already past its deadline is reclaimed (progress_stalled), not warned.
 - Lease CUSTODY follows the stage (v3.21.0): on a committed status transition by a
   functional-role caller, assigned_agent + claim_expires_at move to the acting agent when
   their role is the expected worker for the target stage (PLANNING->planner,
