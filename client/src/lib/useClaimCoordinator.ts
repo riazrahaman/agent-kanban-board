@@ -162,11 +162,22 @@ export function useClaimCoordinator({
       }
 
       if (!isCurrent()) return
-      setResult((previous) => ({
-        lastHeartbeatCount: beat,
-        lastClaimedId: claimedId ?? previous.lastClaimedId,
-        lastError: [claimError, heartbeatError].filter(Boolean).join(' · ') || null,
-      }))
+      setResult((previous) => {
+        const nextClaimedId = claimedId ?? previous.lastClaimedId
+        const nextError = [claimError, heartbeatError].filter(Boolean).join(' · ') || null
+        if (
+          previous.lastHeartbeatCount === beat
+          && previous.lastClaimedId === nextClaimedId
+          && previous.lastError === nextError
+        ) {
+          return previous
+        }
+        return {
+          lastHeartbeatCount: beat,
+          lastClaimedId: nextClaimedId,
+          lastError: nextError,
+        }
+      })
     }
 
     async function loop() {
