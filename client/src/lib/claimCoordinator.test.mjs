@@ -306,3 +306,39 @@ test('claimBackoffTicks doubles per failure, caps near 60s, and honours Retry-Af
   // An absurd Retry-After is clamped to MAX_RETRY_AFTER_MS.
   assert.equal((coord.claimBackoffTicks(1, interval, 1e12) + 1) * interval, coord.MAX_RETRY_AFTER_MS)
 })
+
+// --- lost-lease tombstones (claim-fix-lost-lease-tombstone) --------------
+
+test('a dropped lease hides the stale stream copy until a newer version arrives', () => {
+  const now = Date.now()
+  const stale = heldTask({ id: 'x', version: 7, claim_expires_at: new Date(now + 10000).toISOString() })
+  const other = heldTask({ id: 'y', version: 1 })
+  let dropped = coord.recordDroppedLease(new Map(), 'p', 'x', 7)
+  assert.deepEqual(coord.withoutDroppedLeases([stale, other], dropped).map((t) => t.id), ['y'])
+  // The stale copy no longer re-creates a held lease or blocks claiming.
+  const visible = coord.withoutDroppedLeases([stale], dropped)
+  assert.equal(coord.reconcileHeldLeases(new Map(), visible, 'agentA', now).size, 0)
+  assert.equal(coord.shouldAutoClaim(visible, 'agentA', now), true)
+
+  // Same version still in the stream: the tombstone stays.
+  dropped = coord.pruneDroppedLeases(dropped, [stale], 'agentA')
+  assert.equal(dropped.size, 1)
+  // A newer version (re-claimed, reclaimed, moved) lifts it.
+  const newer = { ...stale, version: 8 }
+  assert.equal(coord.pruneDroppedLeases(dropped, [newer], 'agentA').size, 0)
+  assert.deepEqual(coord.withoutDroppedLeases([newer], dropped).map((t) => t.id), ['x'])
+  // So does a copy that is no longer this agent's active claim.
+  assert.equal(coord.pruneDroppedLeases(dropped, [{ ...stale, assigned_agent: 'agentB' }], 'agentA').size, 0)
+  assert.equal(coord.pruneDroppedLeases(dropped, [{ ...stale, status: 'DONE' }], 'agentA').size, 0)
+  // Absent from the snapshot (another project in view): kept.
+  assert.equal(coord.pruneDroppedLeases(dropped, [], 'agentA').size, 1)
+})
+
+test('recordDroppedLease keeps the highest version seen and keys by project', () => {
+  let dropped = coord.recordDroppedLease(new Map(), 'p', 'x', 5)
+  dropped = coord.recordDroppedLease(dropped, 'p', 'x', 3)
+  assert.equal(dropped.get(coord.leaseKey('p', 'x')), 5)
+  dropped = coord.recordDroppedLease(dropped, 'q', 'x', undefined)
+  assert.equal(dropped.get(coord.leaseKey('q', 'x')), 0)
+  assert.deepEqual(coord.withoutDroppedLeases([heldTask({ id: 'x', project: 'r' })], dropped).length, 1)
+})

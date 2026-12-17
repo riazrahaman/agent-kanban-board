@@ -781,3 +781,34 @@ test('a heartbeat 401 pauses heartbeats until the board token changes', async (t
   assert.equal(beats, 2, 'a new token resumes heartbeats')
   assert.equal(h.render(rotated).lastError, null)
 })
+
+test('a lost lease is not re-absorbed from a stale stream copy', async (t) => {
+  const beats = []
+  let claims = 0
+  const stale = {
+    ...claimedTask('gone'),
+    version: 7,
+    claim_lease_ms: 600000,
+    claim_expires_at: new Date(Date.now() + 1000).toISOString(),
+  }
+  globalThis.__api = {
+    heartbeatTask: async (id) => { beats.push(id); throw new Error('heartbeat failed (409) (not_lease_holder)') },
+    nextClaim: async () => { claims += 1; return null },
+  }
+  const props = { agentId: AGENT, tasks: [stale], ready: true, intervalMs: 5 }
+  const h = mount(props)
+  t.after(h.unmount)
+  await sleep(80)
+  assert.deepEqual(beats, ['gone'], 'one failing heartbeat, not one per tick')
+  assert.ok(claims >= 1, 'the agent is idle again and goes back to claiming')
+
+  // The stream later shows the card re-claimed by this agent at a newer version.
+  const reclaimed = { ...stale, version: 8, claim_expires_at: new Date(Date.now() + 1000).toISOString() }
+  globalThis.__api.heartbeatTask = async (id) => {
+    beats.push(id)
+    return { ...reclaimed, claim_expires_at: new Date(Date.now() + 600000).toISOString() }
+  }
+  h.render({ ...props, tasks: [reclaimed] })
+  await sleep(25)
+  assert.equal(beats.length, 2, 'a newer version is held and heartbeated again')
+})

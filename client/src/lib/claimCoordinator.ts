@@ -404,3 +404,57 @@ export function claimBackoffTicks(failures: number, intervalMs: number, retryAft
     : 0
   return Math.max(backoff, honoured)
 }
+
+/**
+ * Leases the server told us we lost (`not_lease_holder` / `not_claimed` /
+ * `progress_stalled` / 404), keyed by `leaseKey` with the card version we held.
+ *
+ * Dropping the held entry alone was not enough: the stream's copy of the card
+ * still read as ours (same version, live-looking `claim_expires_at`), so the
+ * next tick re-absorbed it and heartbeated it again, a failing heartbeat on
+ * every tick. A tombstoned copy is ignored until the stream shows a newer
+ * version or the card stops being this agent's active claim.
+ */
+export type DroppedLeases = ReadonlyMap<string, number>
+
+/** Remembers a lost lease at the version of the copy we were holding. */
+export function recordDroppedLease(
+  dropped: DroppedLeases,
+  project: string,
+  id: string,
+  version: number | undefined,
+): Map<string, number> {
+  const next = new Map(dropped)
+  const key = leaseKey(project, id)
+  const v = typeof version === 'number' ? version : 0
+  next.set(key, Math.max(v, next.get(key) ?? v))
+  return next
+}
+
+/**
+ * Forgets tombstones the stream has moved past: a newer version, or a copy
+ * that is no longer assigned to this agent in an active stage. A card absent
+ * from `tasks` (another project in view) keeps its tombstone.
+ */
+export function pruneDroppedLeases(dropped: DroppedLeases, tasks: Task[], agentId: string): Map<string, number> {
+  const next = new Map(dropped)
+  if (next.size === 0) return next
+  for (const t of tasks) {
+    const key = leaseKey(t.project, t.id)
+    const at = next.get(key)
+    if (at === undefined) continue
+    const version = typeof t.version === 'number' ? t.version : 0
+    if (version > at || t.assigned_agent !== agentId || !isActiveStatus(t.status)) next.delete(key)
+  }
+  return next
+}
+
+/** The stream snapshot without the stale copies of leases we know we lost. */
+export function withoutDroppedLeases(tasks: Task[], dropped: DroppedLeases): Task[] {
+  if (dropped.size === 0) return tasks
+  return tasks.filter((t) => {
+    const at = dropped.get(leaseKey(t.project, t.id))
+    if (at === undefined) return true
+    return (typeof t.version === 'number' ? t.version : 0) > at
+  })
+}
