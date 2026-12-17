@@ -10,9 +10,13 @@ import {
   isClaimBackoffError,
   isLostLeaseError,
   observedLeaseWindowMs,
+  pruneDroppedLeases,
   reconcileHeldLeases,
+  recordDroppedLease,
   recordHeldLease,
   shouldAutoClaimNow,
+  withoutDroppedLeases,
+  type DroppedLeases,
   type HeldLease,
 } from './claimCoordinator'
 
@@ -96,6 +100,8 @@ export function useClaimCoordinator({
 
   // Keep live leases across project snapshots and stream outages.
   const heldRef = useRef(new Map<string, HeldLease>())
+  // Leases the server said we lost, so a stale stream copy is not re-absorbed.
+  const droppedRef = useRef<DroppedLeases>(new Map())
   const leaseMsRef = useRef<number | undefined>(undefined)
   const pauseRef = useRef<ClaimPause | null>(null)
   const heartbeatPauseRef = useRef<HeartbeatPause | null>(null)
@@ -108,6 +114,7 @@ export function useClaimCoordinator({
     pauseRef.current = null
     heartbeatPauseRef.current = null
     backoffRef.current = null
+    droppedRef.current = new Map()
     setResult(EMPTY_RESULT)
   }, [agentId])
 
@@ -133,8 +140,10 @@ export function useClaimCoordinator({
       if (!who || stop) return
 
       const nowMs = Date.now()
-      heldRef.current = reconcileHeldLeases(heldRef.current, tasksRef.current, who, nowMs)
-      const known = effectiveTasks(tasksRef.current, heldRef.current)
+      droppedRef.current = pruneDroppedLeases(droppedRef.current, tasksRef.current, who)
+      const visible = withoutDroppedLeases(tasksRef.current, droppedRef.current)
+      heldRef.current = reconcileHeldLeases(heldRef.current, visible, who, nowMs)
+      const known = effectiveTasks(visible, heldRef.current)
       leaseMsRef.current = observedLeaseWindowMs(known, who, nowMs, leaseMsRef.current)
 
       // While credentials are rejected, every heartbeat would 401/403 again.
@@ -158,6 +167,8 @@ export function useClaimCoordinator({
           const lost = isLostLeaseError(msg)
           if (lost || /\(404\)/.test(msg)) {
             heldRef.current = dropHeldLease(heldRef.current, task.project, task.id)
+            const copy = known.find((t) => t.project === task.project && t.id === task.id)
+            droppedRef.current = recordDroppedLease(droppedRef.current, task.project, task.id, copy?.version)
           }
           const status = errorField(err, 'status')
           if (!lost && (status === 401 || status === 403)) {
@@ -185,7 +196,7 @@ export function useClaimCoordinator({
       // A configuration change during a heartbeat belongs to the next tick.
       if (isCurrent() && !pauseRef.current && !backingOff
         && current.project === project && current.authEpoch === authEpoch
-        && shouldAutoClaimNow(tasksRef.current, who, Date.now(), {
+        && shouldAutoClaimNow(withoutDroppedLeases(tasksRef.current, droppedRef.current), who, Date.now(), {
           held: heldRef.current,
           ready: current.ready,
           streamUp: current.streamUp,
