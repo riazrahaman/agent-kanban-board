@@ -2,6 +2,7 @@
 // bundles the TS source into ESM at test time so this runs on every Node version
 // CI covers (mirrors signalStats.test.mjs).
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { build } from 'esbuild'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,10 +20,21 @@ const result = await build({
   platform: 'node',
   target: 'node20',
 })
+const apiBuild = await build({
+  entryPoints: [join(__dirname, '..', 'api.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+  target: 'node20',
+})
 const tmpDir = await mkdtemp(join(tmpdir(), 'claimCoordinator-test-'))
 const tmpFile = join(tmpDir, 'claimCoordinator.bundle.mjs')
+const tmpApiFile = join(tmpDir, 'api.bundle.mjs')
 await writeFile(tmpFile, result.outputFiles[0].text)
+await writeFile(tmpApiFile, apiBuild.outputFiles[0].text)
 const coord = await import(pathToFileURL(tmpFile).href)
+const api = await import(pathToFileURL(tmpApiFile).href)
 await rm(tmpDir, { recursive: true, force: true })
 
 // A held task with a lease window of `windowMs` as of `base`.
@@ -121,9 +133,10 @@ test('leaseRemainingMs returns null for unclaimed tasks and a negative number af
 
 // --- review regressions -------------------------------------------------
 
-test('isLostLeaseError matches the reasons the server actually sends', () => {
+test('isLostLeaseError matches server heartbeat rejections and defensive stall wording', () => {
   // These are the exact strings api.ts throws: `heartbeat failed (409) (<reason>)`
-  // with reason ∈ { not_lease_holder, not_claimed, progress_stalled }. The original pattern used
+  // with reason ∈ { not_lease_holder, not_claimed } from renewLease (plus defensive
+  // progress_stalled). The original pattern used
   // spaces ("not a lease holder"), matched neither, and left the documented
   // drop-the-lease recovery path as dead code.
   assert.equal(coord.isLostLeaseError('heartbeat failed (409) (not_lease_holder)'), true)
@@ -140,7 +153,8 @@ test('isLostLeaseError matches the reasons the server actually sends', () => {
 
   // Stall detection lives on the server (KANBAN_PROGRESS_STALL_MS /
   // KANBAN_STAGE_STALL_MS); needsHeartbeat continues renewing regardless of
-  // last_progress_at and relies on the server `progress_stalled` rejection.
+  // last_progress_at and relies on the reaper clearing ownership so the next
+  // heartbeat gets `not_claimed`.
   const now = Date.now()
   const cfg = { leaseMs: 60000, renewAtFraction: 0.5 }
   const staleProgressTask = heldTask({
@@ -156,7 +170,7 @@ test('observedLeaseWindowMs calibrates to the real server TTL', () => {
   // A 60s server TTL: a freshly renewed lease shows ~60s remaining.
   const fresh = heldTask({ claim_expires_at: new Date(now + 60000).toISOString() })
   const estimate = coord.observedLeaseWindowMs([fresh], 'agentA', now)
-  assert.ok(estimate >= 59000 && estimate <= 60000, `expected ~60000, got ${estimate}`)
+  assert.equal(estimate, 60000)
 
   // With the real window known, a lease at 50s remaining is NOT yet due; under
   // the old hard-coded 300000 assumption it was (50000 <= 0.5 * 300000), which
@@ -176,7 +190,7 @@ test('observedLeaseWindowMs keeps the high-water mark and ignores other agents',
     claim_expires_at: new Date(now + 999000).toISOString(),
     })
   const estimate = coord.observedLeaseWindowMs([mine, theirs], 'agentA', now)
-  assert.ok(estimate <= 60000, `another agent's lease must not skew the estimate, got ${estimate}`)
+  assert.equal(estimate, 60000, 'another agent lease must not skew the estimate')
 
   // A lease decaying toward expiry must not drag the estimate down with it.
   const decayed = coord.observedLeaseWindowMs([mine], 'agentA', now + 55000, estimate)
@@ -220,3 +234,181 @@ test('heartbeatTargets emits nothing when no lease is due', () => {
 function pm_sort(rows) {
   return [...rows].sort((a, b) => a.id.localeCompare(b.id))
 }
+
+// --- non-active owned cards (claim-fix-held-nonactive-status) -----------
+// A privileged move to DONE or back to READY keeps `assigned_agent` and
+// `claim_expires_at`, and the server's renewLease has no status check. Such a
+// card is not a claim: it must not be heartbeated, held, or block claiming.
+
+test('isActiveStatus mirrors the server active set, legacy names included', () => {
+  for (const s of ['PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION', 'READY_TO_SHIP', 'BUILDING', 'IN_TEST', 'in_progress']) {
+    assert.equal(coord.isActiveStatus(s), true, s)
+  }
+  for (const s of ['BACKLOG', 'READY', 'DONE', 'BLOCKED', 'TODO', '', null, undefined, 'NONSENSE']) {
+    assert.equal(coord.isActiveStatus(s), false, String(s))
+  }
+})
+
+test('a DONE or READY card I still own is not held, not heartbeated, and does not block claiming', () => {
+  const now = Date.now()
+  const cfg = { leaseMs: 60000, renewAtFraction: 0.5 }
+  const nearExpiry = new Date(now + 10000).toISOString()
+  for (const status of ['DONE', 'READY', 'BACKLOG', 'BLOCKED']) {
+    const card = heldTask({ id: `x-${status}`, status, claim_expires_at: nearExpiry })
+    assert.equal(coord.isMineHeld(card, 'agentA', now), false, status)
+    assert.equal(coord.needsHeartbeat(card, 'agentA', now, cfg), false, status)
+    assert.deepEqual(coord.heartbeatTargets([card], 'agentA', now, cfg), [], status)
+    assert.equal(coord.shouldAutoClaim([card], 'agentA', now), true, status)
+    assert.equal(coord.reconcileHeldLeases(new Map(), [card], 'agentA', now).size, 0, status)
+    assert.equal(coord.shouldAutoClaimNow([card], 'agentA', now, { held: new Map(), ready: true }), true, status)
+  }
+})
+
+test('a non-active owned card does not skew the observed lease window', () => {
+  const now = Date.now()
+  const done = heldTask({ status: 'DONE', claim_expires_at: new Date(now + 999000).toISOString() })
+  assert.equal(coord.observedLeaseWindowMs([done], 'agentA', now), undefined)
+})
+
+test('a held lease is released when the stream shows the card moved to DONE', () => {
+  const now = Date.now()
+  const active = heldTask({ status: 'IN_PROGRESS', version: 3, claim_expires_at: new Date(now + 60000).toISOString() })
+  const held = coord.recordHeldLease(new Map(), active, 'agentA', now)
+  assert.equal(held.size, 1)
+  const done = { ...active, status: 'DONE', version: 4 }
+  assert.equal(coord.reconcileHeldLeases(held, [done], 'agentA', now).size, 0)
+  // Same version but a non-active stage (defensive): still released.
+  assert.equal(coord.reconcileHeldLeases(held, [{ ...active, status: 'DONE' }], 'agentA', now).size, 0)
+  // A heartbeat response already in DONE never records a lease.
+  assert.equal(coord.recordHeldLease(new Map(), done, 'agentA', now).size, 0)
+  // ...and releases the lease it answers for, without needing the stream.
+  assert.equal(coord.recordHeldLease(held, done, 'agentA', now).size, 0)
+})
+
+test('a READY card I own becomes held again once it re-enters an active stage', () => {
+  const now = Date.now()
+  const ready = heldTask({ status: 'READY', version: 5, claim_expires_at: new Date(now + 60000).toISOString() })
+  assert.equal(coord.reconcileHeldLeases(new Map(), [ready], 'agentA', now).size, 0)
+  const working = { ...ready, status: 'IN_PROGRESS', version: 6 }
+  const held = coord.reconcileHeldLeases(new Map(), [working], 'agentA', now)
+  assert.equal(held.size, 1)
+  assert.equal(coord.shouldAutoClaim([working], 'agentA', now), false)
+  // Legacy v2 name for the same stage behaves the same way.
+  assert.equal(coord.isMineHeld({ ...working, status: 'BUILDING' }, 'agentA', now), true)
+})
+
+// --- claim backoff (claim-fix-claim-limit-backoff) ----------------------
+
+test('isClaimBackoffError covers claim_limit 409s and 429s only', () => {
+  assert.equal(coord.isClaimBackoffError(429, undefined), true)
+  assert.equal(coord.isClaimBackoffError(409, 'claim_limit'), true)
+  assert.equal(coord.isClaimBackoffError(409, 'dependency_unsatisfied'), false)
+  assert.equal(coord.isClaimBackoffError(409, undefined), false)
+  assert.equal(coord.isClaimBackoffError(500, 'claim_limit'), false)
+})
+
+test('claimBackoffTicks doubles per failure, caps near 60s, and honours Retry-After', () => {
+  const interval = 5000
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => coord.claimBackoffTicks(n, interval)), [0, 1, 3, 7, 11])
+  // Cap: (skip + 1) intervals ~= 60s, however many failures.
+  assert.equal((coord.claimBackoffTicks(50, interval) + 1) * interval, 60000)
+  assert.equal((coord.claimBackoffTicks(1e6, 5) + 1) * 5, 60000)
+  // Retry-After wins when it asks for longer than the exponential step...
+  assert.equal((coord.claimBackoffTicks(1, interval, 30000) + 1) * interval, 30000)
+  // ...is rounded up to whole ticks, never retried early...
+  assert.equal(coord.claimBackoffTicks(1, interval, 7000), 1)
+  // ...and never shortens the exponential step.
+  assert.equal(coord.claimBackoffTicks(4, interval, 1000), 7)
+  // An absurd Retry-After is clamped to MAX_RETRY_AFTER_MS.
+  assert.equal((coord.claimBackoffTicks(1, interval, 1e12) + 1) * interval, coord.MAX_RETRY_AFTER_MS)
+})
+
+// --- lost-lease tombstones (claim-fix-lost-lease-tombstone) --------------
+
+test('a dropped lease hides the stale stream copy until a newer version arrives', () => {
+  const now = Date.now()
+  const stale = heldTask({ id: 'x', version: 7, claim_expires_at: new Date(now + 10000).toISOString() })
+  const other = heldTask({ id: 'y', version: 1 })
+  let dropped = coord.recordDroppedLease(new Map(), 'p', 'x', 7)
+  assert.deepEqual(coord.withoutDroppedLeases([stale, other], dropped).map((t) => t.id), ['y'])
+  // The stale copy no longer re-creates a held lease or blocks claiming.
+  const visible = coord.withoutDroppedLeases([stale], dropped)
+  assert.equal(coord.reconcileHeldLeases(new Map(), visible, 'agentA', now).size, 0)
+  assert.equal(coord.shouldAutoClaim(visible, 'agentA', now), true)
+
+  // Same version still in the stream: the tombstone stays.
+  dropped = coord.pruneDroppedLeases(dropped, [stale], 'agentA')
+  assert.equal(dropped.size, 1)
+  // A newer version (re-claimed, reclaimed, moved) lifts it.
+  const newer = { ...stale, version: 8 }
+  assert.equal(coord.pruneDroppedLeases(dropped, [newer], 'agentA').size, 0)
+  assert.deepEqual(coord.withoutDroppedLeases([newer], dropped).map((t) => t.id), ['x'])
+  // So does a copy that is no longer this agent's active claim.
+  assert.equal(coord.pruneDroppedLeases(dropped, [{ ...stale, assigned_agent: 'agentB' }], 'agentA').size, 0)
+  assert.equal(coord.pruneDroppedLeases(dropped, [{ ...stale, status: 'DONE' }], 'agentA').size, 0)
+  // Absent from the snapshot (another project in view): kept.
+  assert.equal(coord.pruneDroppedLeases(dropped, [], 'agentA').size, 1)
+})
+
+test('recordDroppedLease keeps the highest version seen and keys by project', () => {
+  let dropped = coord.recordDroppedLease(new Map(), 'p', 'x', 5)
+  dropped = coord.recordDroppedLease(dropped, 'p', 'x', 3)
+  assert.equal(dropped.get(coord.leaseKey('p', 'x')), 5)
+  dropped = coord.recordDroppedLease(dropped, 'q', 'x', undefined)
+  assert.equal(dropped.get(coord.leaseKey('q', 'x')), 0)
+  assert.deepEqual(coord.withoutDroppedLeases([heldTask({ id: 'x', project: 'r' })], dropped).length, 1)
+})
+
+test('contract: LOST_LEASE_PATTERN classifies every 409 reason/error emitted by server renewLease and heartbeat route', async (t) => {
+  const storeSource = readFileSync(join(__dirname, '..', '..', '..', 'server', 'store.js'), 'utf8')
+  const tasksRouteSource = readFileSync(join(__dirname, '..', '..', '..', 'server', 'routes', 'tasks.js'), 'utf8')
+
+  const renewMatch = storeSource.match(/export async function renewLease\([\s\S]*?\n\}\s*\n/)
+  assert.ok(renewMatch, 'server/store.js must define renewLease')
+  const renewBody = renewMatch[0]
+
+  const heartbeatMatch = tasksRouteSource.match(/router\.post\('\/:id\/heartbeat'[\s\S]*?\n\}\)\);/)
+  assert.ok(heartbeatMatch, 'server/routes/tasks.js must define POST /:id/heartbeat')
+  const heartbeatBody = heartbeatMatch[0]
+
+  // Verify the route forwards both `error` and `reason` on 409 responses.
+  assert.match(heartbeatBody, /if \(result\.status === 409\)/)
+  assert.match(heartbeatBody, /error:\s*result\.error/)
+  assert.match(heartbeatBody, /reason:\s*result\.reason/)
+
+  // Collect every 409 `{ error, status: 409, reason }` returned by renewLease.
+  const cases = [...renewBody.matchAll(/error:\s*'([^']+)',\s*status:\s*409,\s*reason:\s*'([^']+)'/g)]
+    .map((m) => ({ error: m[1], reason: m[2] }))
+  assert.deepEqual(
+    cases.map((c) => c.reason).sort(),
+    ['not_claimed', 'not_lease_holder'],
+  )
+
+  const realFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = realFetch })
+
+  const assertHeartbeatClassified = async (status, body, expectedLost) => {
+    globalThis.fetch = async () => new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })
+    let thrown = null
+    try {
+      await api.heartbeatTask('t1', 'agentA', { project: 'p' })
+    } catch (err) {
+      thrown = err
+    }
+    assert.ok(thrown instanceof Error, `expected heartbeatTask to throw for status ${status}`)
+    assert.equal(coord.isLostLeaseError(thrown.message), expectedLost, `classification for: ${thrown.message}`)
+  }
+
+  for (const { error, reason } of cases) {
+    await assertHeartbeatClassified(409, { error, reason }, true)
+  }
+
+  // Non-409 server responses from renewLease / route must NOT match LOST_LEASE_PATTERN.
+  assert.match(renewBody, /status:\s*404/)
+  await assertHeartbeatClassified(404, { error: 'Task not found' }, false)
+  await assertHeartbeatClassified(400, { error: 'agent_id is required' }, false)
+  await assertHeartbeatClassified(500, { error: 'Internal Server Error' }, false)
+})

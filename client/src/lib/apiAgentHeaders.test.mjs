@@ -115,3 +115,48 @@ test('assignment does NOT declare the target as the caller', async () => {
   assert.equal(call.init.headers['X-Agent-Id'], undefined)
   assert.equal(JSON.parse(call.init.body).agent_id, 'target-agent')
 })
+
+// --- error metadata the claim coordinator branches on ---------------------
+
+async function withResponse(response, fn) {
+  const original = globalThis.fetch
+  globalThis.fetch = async () => response
+  try { return await fn() } finally { globalThis.fetch = original }
+}
+
+test('next-claim errors carry status, reason and the server retry hint', async () => {
+  const limit = await withResponse(
+    new Response(JSON.stringify({ error: 'cap', reason: 'claim_limit' }), { status: 409, headers: { 'content-type': 'application/json' } }),
+    () => api.nextClaim(AGENT, { project: 'p' }).catch((e) => e),
+  )
+  assert.equal(limit.status, 409)
+  assert.equal(limit.reason, 'claim_limit')
+  assert.equal(limit.retryAfterMs, undefined)
+
+  const limited = await withResponse(
+    new Response(JSON.stringify({ error: 'Too many requests' }), { status: 429, headers: { 'content-type': 'application/json', 'Retry-After': '12' } }),
+    () => api.nextClaim(AGENT, { project: 'p' }).catch((e) => e),
+  )
+  assert.equal(limited.status, 429)
+  assert.equal(limited.retryAfterMs, 12000)
+})
+
+test('retryAfterMsFrom prefers the body, then delta-seconds, then an HTTP date', () => {
+  assert.equal(api.retryAfterMsFrom('5', { retry_after_ms: 1234 }), 1234)
+  assert.equal(api.retryAfterMsFrom('5', null), 5000)
+  const now = Date.parse('2026-01-01T00:00:00Z')
+  assert.equal(api.retryAfterMsFrom('Thu, 01 Jan 2026 00:00:30 GMT', null, now), 30000)
+  assert.equal(api.retryAfterMsFrom('Thu, 01 Jan 2026 00:00:00 GMT', null, now + 1), undefined)
+  assert.equal(api.retryAfterMsFrom('', {}), undefined)
+  assert.equal(api.retryAfterMsFrom('0', null), undefined)
+  assert.equal(api.retryAfterMsFrom('soon', null), undefined)
+})
+
+test('heartbeat errors carry the HTTP status', async () => {
+  const err = await withResponse(
+    new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } }),
+    () => api.heartbeatTask('t1', AGENT, { project: 'p' }).catch((e) => e),
+  )
+  assert.equal(err.status, 401)
+  assert.match(err.message, /heartbeat failed \(401\)/)
+})

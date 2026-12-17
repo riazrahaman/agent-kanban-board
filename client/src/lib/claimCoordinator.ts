@@ -1,4 +1,5 @@
 import type { Task } from '../types'
+import { ACTIVE_STATUSES, normalizeStatus } from './status'
 
 const DEFAULT_LEASE_MS = 600000
 
@@ -57,13 +58,31 @@ export function leaseRemainingMs(task: Task, nowMs: number): number | null {
   return expiry - nowMs
 }
 
+const ACTIVE_STATUS_SET: ReadonlySet<string> = new Set(ACTIVE_STATUSES)
+
 /**
- * Whether this agent actively holds `task` right now: assigned to it AND the
- * lease has not lapsed. A held-but-lapsed task is treated as unheld so the
- * coordinator immediately goes back to auto-claim.
+ * Whether `status` is a working stage a claim lives in. Mirrors the server's
+ * `ACTIVE_STATUS_SET` (`server/state-machine.js`, via `lib/status.ts`, whose
+ * list a server test pins), with legacy v2 names (`BUILDING`, `IN_TEST`)
+ * normalised first.
+ */
+export function isActiveStatus(status: unknown): boolean {
+  return ACTIVE_STATUS_SET.has(normalizeStatus(status))
+}
+
+/**
+ * Whether this agent actively holds `task` right now: assigned to it, in an
+ * active stage, AND the lease has not lapsed. A held-but-lapsed task is treated
+ * as unheld so the coordinator immediately goes back to auto-claim.
+ *
+ * The status check matters because a privileged move (to DONE, or back to
+ * READY) keeps `assigned_agent` and `claim_expires_at`, and the server's
+ * `renewLease` has no status check: without it a finished card stayed "mine",
+ * was heartbeated forever, and blocked this agent from ever claiming again.
  */
 export function isMineHeld(task: Task, agentId: string, nowMs: number): boolean {
   if (task.assigned_agent !== agentId) return false
+  if (!isActiveStatus(task.status)) return false
   const remaining = leaseRemainingMs(task, nowMs)
   if (remaining === null) return false
   return remaining > 0
@@ -77,8 +96,9 @@ export function isMineHeld(task: Task, agentId: string, nowMs: number): boolean 
  * self-baselining — no per-task timestamps are required.
  *
  * Stall detection lives on the server (KANBAN_PROGRESS_STALL_MS /
- * KANBAN_STAGE_STALL_MS): the client keeps heartbeating and relies on the
- * server's `progress_stalled` rejection via `isLostLeaseError`.
+ * KANBAN_STAGE_STALL_MS): the reaper clears stalled ownership to READY, so the
+ * client keeps heartbeating and relies on the server's `not_claimed` /
+ * `not_lease_holder` rejection via `isLostLeaseError`.
  */
 export function needsHeartbeat(
   task: Task,
@@ -152,11 +172,13 @@ export function shouldAutoClaim(tasks: Task[], agentId: string, nowMs: number): 
 }
 
 /**
- * A heartbeat rejection meaning "this lease is no longer yours". The server
- * reports these as `not_lease_holder` / `not_claimed` and `api.ts` formats them
- * into the thrown message as `heartbeat failed (409) (not_lease_holder)`. Both
- * the underscored wire form and a spaced prose form are matched, so a reworded
- * server message does not silently turn the recovery path back into dead code.
+ * A heartbeat rejection meaning "this lease is no longer yours". `renewLease`
+ * reports these as `not_lease_holder` / `not_claimed` (a stall reclaim clears
+ * ownership so the next heartbeat gets `not_claimed`), and `api.ts` formats
+ * them into the thrown message as `heartbeat failed (409) (not_lease_holder)`.
+ * Both the underscored wire form and a spaced prose form (plus
+ * `progress_stalled` defensively) are matched, so a reworded server message
+ * does not silently turn the recovery path back into dead code.
  */
 export const LOST_LEASE_PATTERN =
   /not[ _]?(a[ _])?lease[ _]?holder|not[ _]?claimed|no[ _]?active[ _]?lease|progress[ _]?stalled/i
@@ -186,6 +208,8 @@ export function observedLeaseWindowMs(
   let maxRemaining = previous ?? 0
   for (const task of tasks) {
     if (task.assigned_agent !== agentId) continue
+    // A DONE/READY card can still carry an old owner + lease; it is not a claim.
+    if (!isActiveStatus(task.status)) continue
     // Deep-review: a card with its own claim_lease_ms follows ITS OWN window
     // — never fold it into the shared estimate, or a 2h custom lease poisons
     // the observed window and the other (default-TTL) leases never renew.
@@ -207,6 +231,8 @@ export type HeldLease = {
 
 function heldLeaseFromTask(task: Task, agentId: string, nowMs: number, fallbackMs?: number): HeldLease | null {
   if (task.assigned_agent !== agentId) return null
+  // A response or snapshot in a non-active stage is not a claim to keep alive.
+  if (!isActiveStatus(task.status)) return null
   const remaining = leaseRemainingMs(task, nowMs)
   const hasLiveExpiry = remaining !== null && remaining > 0
   const duration = hasLiveExpiry ? remaining : fallbackMs
@@ -230,7 +256,7 @@ export function leaseKey(project: string, id: string): string {
 /**
  * Records or refreshes a held lease from a `nextClaim` or `heartbeatTask`
  * response. A successful response establishes a lease even if its deadline is
- * missing. Stream snapshots use their actual deadlines during reconciliation.
+ * missing; one whose card is not this agent's active claim drops it. Stream snapshots use their actual deadlines during reconciliation.
  */
 export function recordHeldLease(
   held: ReadonlyMap<string, HeldLease>,
@@ -244,6 +270,11 @@ export function recordHeldLease(
   const fallbackMs = task.claim_lease_ms ?? observedLeaseMs ?? DEFAULT_LEASE_MS
   const entry = heldLeaseFromTask(task, agentId, nowMs, fallbackMs)
   if (entry) next.set(leaseKey(entry.project, entry.id), entry)
+  // A response that is no longer a claim (a heartbeat answered with the card
+  // already moved to DONE/READY) releases the entry. Leaving the old copy in
+  // place kept heartbeating it and blocked claiming until it expired, and
+  // with the stream down nothing else would ever correct it.
+  else next.delete(leaseKey(task.project, task.id))
   return next
 }
 
@@ -260,11 +291,14 @@ export function dropHeldLease(
 
 /**
  * Reconciles the coordinator's held leases against the current `tasks` view:
- * - entries belonging to a different agent or whose lease has lapsed are dropped;
+ * - entries belonging to a different agent, in a non-active stage (DONE, READY:
+ *   a privileged move keeps the owner + lease), or whose lease has lapsed are
+ *   dropped;
  * - if `tasks` shows a newer revision (`version > entry.version`), the stream is
  *   authoritative (updated if still held, dropped if stolen/reclaimed/unheld);
  * - if `tasks` shows the same revision (renewals do not bump `version` on the
- *   server), the entry is dropped only if ownership changed, and otherwise keeps
+ *   server), the entry is dropped only if ownership or the active stage changed,
+ *   and otherwise keeps
  *   whichever copy has the later `claim_expires_at`;
  * - if a card is absent from `tasks` (project switch or stream outage/lag), the
  *   unexpired entry is KEPT so heartbeats continue and auto-claim stays blocked;
@@ -285,6 +319,7 @@ export function reconcileHeldLeases(
   const next = new Map<string, HeldLease>()
   for (const [key, entry] of held) {
     if (entry.task.assigned_agent !== agentId) continue
+    if (!isActiveStatus(entry.task.status)) continue
     if (nowMs >= entry.expiresAtMs) continue
 
     const seen = byKey.get(key)
@@ -301,7 +336,7 @@ export function reconcileHeldLeases(
         const updated = heldLeaseFromTask(seen, agentId, nowMs)
         if (updated) next.set(key, updated)
       }
-    } else if (seen.assigned_agent === agentId) {
+    } else if (seen.assigned_agent === agentId && isActiveStatus(seen.status)) {
       const seenRemaining = leaseRemainingMs(seen, nowMs)
       const seenExpiresAtMs = seenRemaining !== null ? nowMs + seenRemaining : NaN
       if (!Number.isNaN(seenExpiresAtMs) && seenExpiresAtMs > entry.expiresAtMs) {
@@ -344,4 +379,90 @@ export function shouldAutoClaimNow(
   if (opts.ready !== true || opts.streamUp === false) return false
   if (opts.held && reconcileHeldLeases(opts.held, tasks, agentId, nowMs).size > 0) return false
   return shouldAutoClaim(tasks, agentId, nowMs)
+}
+
+/** Longest exponential claim backoff, in ms. */
+export const CLAIM_BACKOFF_CAP_MS = 60000
+/** Ceiling on an honoured server `Retry-After`, so a bad value cannot park the agent. */
+export const MAX_RETRY_AFTER_MS = 600000
+
+/**
+ * Claim failures that will keep failing if retried every tick: the agent is at
+ * its claim cap (`409 claim_limit`, until one of its cards leaves an active
+ * stage) or the board is rate-limiting it (`429`).
+ */
+export function isClaimBackoffError(status: unknown, reason: unknown): boolean {
+  return status === 429 || (status === 409 && reason === 'claim_limit')
+}
+
+/**
+ * How many coordinator ticks to skip after the `failures`-th consecutive
+ * backoff failure. Counted in ticks rather than wall-clock time so the delay
+ * follows the loop's own cadence (and tests need no clock): the first failure
+ * retries on the next tick as before, then 2, 4, 8... intervals, capped at
+ * ~`CLAIM_BACKOFF_CAP_MS`. A server `Retry-After` is honoured when longer.
+ */
+export function claimBackoffTicks(failures: number, intervalMs: number, retryAfterMs?: number): number {
+  const interval = Math.max(1, intervalMs)
+  const capTicks = Math.max(0, Math.ceil(CLAIM_BACKOFF_CAP_MS / interval) - 1)
+  const exponent = Math.min(Math.max(0, failures - 1), 30)
+  const backoff = Math.min(capTicks, 2 ** exponent - 1)
+  const honoured = typeof retryAfterMs === 'number' && retryAfterMs > 0
+    ? Math.ceil(Math.min(retryAfterMs, MAX_RETRY_AFTER_MS) / interval) - 1
+    : 0
+  return Math.max(backoff, honoured)
+}
+
+/**
+ * Leases the server told us we lost (`not_lease_holder` / `not_claimed` /
+ * `progress_stalled` / 404), keyed by `leaseKey` with the card version we held.
+ *
+ * Dropping the held entry alone was not enough: the stream's copy of the card
+ * still read as ours (same version, live-looking `claim_expires_at`), so the
+ * next tick re-absorbed it and heartbeated it again, a failing heartbeat on
+ * every tick. A tombstoned copy is ignored until the stream shows a newer
+ * version or the card stops being this agent's active claim.
+ */
+export type DroppedLeases = ReadonlyMap<string, number>
+
+/** Remembers a lost lease at the version of the copy we were holding. */
+export function recordDroppedLease(
+  dropped: DroppedLeases,
+  project: string,
+  id: string,
+  version: number | undefined,
+): Map<string, number> {
+  const next = new Map(dropped)
+  const key = leaseKey(project, id)
+  const v = typeof version === 'number' ? version : 0
+  next.set(key, Math.max(v, next.get(key) ?? v))
+  return next
+}
+
+/**
+ * Forgets tombstones the stream has moved past: a newer version, or a copy
+ * that is no longer assigned to this agent in an active stage. A card absent
+ * from `tasks` (another project in view) keeps its tombstone.
+ */
+export function pruneDroppedLeases(dropped: DroppedLeases, tasks: Task[], agentId: string): Map<string, number> {
+  const next = new Map(dropped)
+  if (next.size === 0) return next
+  for (const t of tasks) {
+    const key = leaseKey(t.project, t.id)
+    const at = next.get(key)
+    if (at === undefined) continue
+    const version = typeof t.version === 'number' ? t.version : 0
+    if (version > at || t.assigned_agent !== agentId || !isActiveStatus(t.status)) next.delete(key)
+  }
+  return next
+}
+
+/** The stream snapshot without the stale copies of leases we know we lost. */
+export function withoutDroppedLeases(tasks: Task[], dropped: DroppedLeases): Task[] {
+  if (dropped.size === 0) return tasks
+  return tasks.filter((t) => {
+    const at = dropped.get(leaseKey(t.project, t.id))
+    if (at === undefined) return true
+    return (typeof t.version === 'number' ? t.version : 0) > at
+  })
 }

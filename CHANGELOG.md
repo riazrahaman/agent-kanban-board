@@ -6,7 +6,7 @@ UI header is read live from `server/package.json` via `GET /api/health`, so a
 version bump here is what the running board reports.
 
 Release boundaries are also tagged in git (`v0.1.0`, `v1.0.0`, `v2.0.0`,
-`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`) — see `git tag -n`.
+`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`) — see `git tag -n`.
 
 **Versioning policy.** Every user-visible change bumps `server/package.json`
 (the UI reads it live), with the same number mirrored into the root
@@ -15,6 +15,35 @@ compatible fixes and polish bump the **patch** version; breaking changes bump
 the **major** version. Each release gets a `## [x.y.z] — YYYY-MM-DD` section
 here **and** an annotated git tag. Do not let work accumulate under
 `## [Unreleased]` across a shipped change.
+
+## [3.23.3] - 2026-12-17
+
+### Fixed
+
+- **Browser claim coordinator: finished cards stop holding the agent.** A card the bound agent still owns but that a privileged caller moved to `DONE` or back to `READY` (those moves keep `assigned_agent` and `claim_expires_at`, and the server's `renewLease` has no status check) is no longer heartbeated and no longer blocks auto-claim. Only the server's active stages count as a held lease (`PLANNING`, `IN_PROGRESS`, `IN_REVIEW`, `VALIDATION`, `READY_TO_SHIP`, legacy `BUILDING`/`IN_TEST` normalised); a `READY` card that re-enters an active stage is held again. Client only: releasing the lease server-side on `DONE` is left as an owner decision.
+- **The bound agent id is the id the server sees.** The id is cleaned once when it is committed (and when a stored id is loaded), so it equals the `X-Agent-Id` header: `builder-1-` binds as `builder-1`, non-ASCII runs are dropped, and an id with no printable ASCII is refused rather than bound as the shared `agent` stand-in. A short note next to the field says when the typed id was changed or refused; editing the field clears it. Before this, an unbound credential's server identity differed from the bound id, every claim read as someone else's, and one card leaked per reload. The identity-mismatch pause now also clears when the board token or the project changes (a token may be agent-bound in one project and unbound in another); the latch itself stays, so a mismatch never claims on every tick.
+- **Claim backoff and heartbeat auth pause.** A `409 claim_limit` or a `429` from next-claim no longer retries on every tick: the coordinator retries on the next tick, then after 2, 4, 8... intervals, capped at about 60 s, and waits longer when the server sends `Retry-After` (or `retry_after_ms`). The backoff resets on any successful answer, on a binding, project or token change, and while the agent holds an active card. A heartbeat rejected with `401`/`403` pauses heartbeats until the token changes instead of failing on every tick.
+- **Lost leases stay lost.** After a heartbeat says the lease is gone (`not_lease_holder`, `not_claimed`, `progress_stalled`, `404`), the card is tombstoned at the version held, so the stream's stale copy is not re-absorbed and heartbeated again on the next tick; the tombstone lifts when the stream shows a newer version or the card stops being this agent's active claim. A heartbeat answered with the card already in `DONE`/`READY` releases the lease the same way, including while the stream is down.
+- **Rebinding aborts in-flight work.** Changing the bound agent aborts the previous binding's in-flight claim and heartbeat requests (one `AbortController` per binding); their late results were already discarded and still are.
+- **Header and render polish.** A stream outage shows `stream reconnecting` in the header's `claim:` summary instead of a bare dash, and an idle polling tick no longer re-renders the app (the coordinator keeps its previous result object when nothing changed). The stall comments now say what the server does: the reaper clears stalled ownership to `READY`, so the next heartbeat gets `not_claimed`.
+
+### Documentation
+
+- Operator manual (and its `docs/with-images/` copy) section 5.9 documents that the browser's held leases live in memory only, so a reload while viewing another project can claim a second card, with the mitigation `KANBAN_MAX_CLAIMS_PER_AGENT=1`; the configuration table entry for that variable says the same.
+- The About page client test count and the deck cover count are updated (1385 server / 452 client).
+
+### Tests
+
+- Client tests grow from 408 to 452: held-nonactive filtering, id cleaning (trailing dash, non-ASCII, remount, token change), tick-counted backoff and `Retry-After`, heartbeat `401`/`403` pause, lost-lease tombstones, per-binding abort, a deterministic fake-clock and StrictMode remount harness, App stream wiring helpers, a contract test tying the client's lost-lease pattern to every `409` reason the server's `renewLease` emits, and cross-cutting tests (backoff plus stream reconnect in the header, tombstone plus rebind abort, a `DONE` answer while the stream is down).
+
+### Known limitations
+
+- An identity mismatch caused by a token bound to a different agent id still claims one card after a page reload, because the pause lives in memory.
+- Clearing the identity pause on a project switch allows one claim attempt per switch before it latches again.
+
+### Quality gates
+
+- Built by two agents in parallel, integrated, reviewed and tested by different agents on the board. `npm test`, `make sec`, `scripts/check-version-bump.sh` and `node scripts/check-header-layout.mjs --self-test` green.
 
 ## [3.23.2] - 2026-12-17
 
