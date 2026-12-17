@@ -85,6 +85,8 @@ export type Task = {
   claim_lease_ms?: number | null    // v2.12.0: this card's lease window (ms); null = server default
   last_progress_at?: string | null  // v2.12.1: last claim/log/PATCH on THIS card (distinct from lease renewal)
   reclaim_count?: number        // §2.4: reaper reclaim count, seeds 0
+  stall_deadline_at?: string | null // v3.25.0: ISO-8601 time the stall reaper returns this card to READY; null outside IN_PROGRESS/PLANNING, absent on older servers
+  stall_window_ms?: number | null   // v3.25.0: stall window (ms) behind stall_deadline_at; absent = server default (30 min)
   /**
    * Master password: true when the server withheld this card's details
    * (description, agent log, comments, metadata) from this reader. `activity`

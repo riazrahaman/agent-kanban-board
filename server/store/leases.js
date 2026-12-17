@@ -20,7 +20,7 @@ import {
   persistApplied,
   nextVersionFor,
 } from './core.js';
-import { notify } from './listeners.js';
+import { notify, emitTaskSignal } from './listeners.js';
 import { ACTIVE_STATUS_SET, STATUSES } from '../state-machine.js';
 import { createLogger } from '../logger.js';
 
@@ -96,6 +96,111 @@ function stallWindowForStatus(status, stallMs, stageStallMs) {
   return status === STATUSES.IN_REVIEW || status === STATUSES.VALIDATION
     ? stageStallMs
     : stallMs;
+}
+
+/**
+ * The progress-stall window that applies to THIS card right now, or `null` when
+ * the reaper's stall check does not cover it. This is the single predicate the
+ * sweep in reapExpiredClaims uses, exported so the API (`stall_window_ms` /
+ * `stall_deadline_at`) and the stall_warning sweep can never disagree with the
+ * reclaim itself. Covered means: an active status other than READY_TO_SHIP,
+ * owned AND leased (an ownerless card takes the orphan-grace path instead), and
+ * a positive window for its status (IN_PROGRESS/PLANNING use
+ * KANBAN_PROGRESS_STALL_MS; IN_REVIEW/VALIDATION use KANBAN_STAGE_STALL_MS;
+ * `0` disables either).
+ */
+export function stallWindowMsFor(task, { stallMs = getProgressStallMs(), stageStallMs = getStageStallMs() } = {}) {
+  if (!task || !ACTIVE_STATUS_SET.has(task.status)) return null;
+  if (task.status === STATUSES.READY_TO_SHIP) return null;
+  if (task.assigned_agent === null || task.claim_expires_at === null || task.claim_expires_at === undefined) return null;
+  const windowMs = stallWindowForStatus(task.status, stallMs, stageStallMs);
+  return windowMs > 0 ? windowMs : null;
+}
+
+/**
+ * Epoch ms at which the stall sweep reclaims this card (`last_progress_at` +
+ * its window), or `null` when it is not covered or has no progress stamp.
+ * Heartbeats never move it: they renew `claim_expires_at` only, never
+ * `last_progress_at`.
+ */
+export function stallDeadlineMsFor(task, windows) {
+  const windowMs = stallWindowMsFor(task, windows);
+  if (windowMs === null || !task.last_progress_at) return null;
+  const lastProgMs = Date.parse(task.last_progress_at);
+  if (Number.isNaN(lastProgMs)) return null;
+  return lastProgMs + windowMs;
+}
+
+/**
+ * API decoration: a shallow copy of `task` carrying the derived, never-persisted
+ * `stall_deadline_at` (ISO-8601) and `stall_window_ms`. Both are ALWAYS present
+ * and are `null` together whenever the stall check does not cover the card, so
+ * the client contract is stable.
+ */
+export function withStallFields(task) {
+  if (!task || typeof task !== 'object') return task;
+  const deadlineMs = stallDeadlineMsFor(task);
+  return {
+    ...task,
+    stall_deadline_at: deadlineMs === null ? null : isoFromMs(deadlineMs),
+    stall_window_ms: deadlineMs === null ? null : stallWindowMsFor(task),
+  };
+}
+
+export function withStallFieldsAll(list) {
+  return Array.isArray(list) ? list.map(withStallFields) : list;
+}
+
+// ---------------------------------------------------------------------------
+// stall_warning: one early-warning event per card per stall window, emitted by
+// the reaper sweep when a covered card reaches STALL_WARNING_FRACTION of its
+// window without progress. It is a SIGNAL, not a mutation: the card is not
+// written, its version and last_progress_at do not move, and it travels the
+// reclaim's channel (diff listeners -> SSE `task.stall_warning`, the Telegram
+// notifier, webhooks, the audit bus) via emitTaskSignal.
+//
+// Dedupe is in-memory, keyed by card and by the last_progress_at value the
+// warning was issued for: later sweeps in the same window stay silent, and any
+// progress (a new last_progress_at) re-arms it for the next window. A restart
+// forgets it, so a card already past 80% may warn once more after a reboot.
+// ---------------------------------------------------------------------------
+export const STALL_WARNING_FRACTION = 0.8;
+const stallWarned = new Map(); // compositeKey -> last_progress_at warned for
+
+/** Test hook: forget which cards have been warned. */
+export function resetStallWarnings() {
+  stallWarned.clear();
+}
+
+/** Epoch ms at which the card's stall_warning becomes due, or null. */
+export function stallWarningAtMsFor(task, windows) {
+  const deadlineMs = stallDeadlineMsFor(task, windows);
+  if (deadlineMs === null) return null;
+  const windowMs = stallWindowMsFor(task, windows);
+  return deadlineMs - windowMs + windowMs * STALL_WARNING_FRACTION;
+}
+
+function sweepStallWarnings(nowMs, windows) {
+  const covered = new Set();
+  const warned = [];
+  for (const t of tasks) {
+    const warnAtMs = stallWarningAtMsFor(t, windows);
+    if (warnAtMs === null) continue;
+    const key = compositeKey(t.project, t.id);
+    covered.add(key);
+    if (stallWarned.get(key) === t.last_progress_at) continue;
+    // Past the deadline the reclaim itself is the signal (it ran just before).
+    if (nowMs < warnAtMs || nowMs >= stallDeadlineMsFor(t, windows)) continue;
+    stallWarned.set(key, t.last_progress_at);
+    emitTaskSignal({ kind: 'stall_warning', task: t, actor: 'system', reason: 'stall_warning', ts: nowMs });
+    warned.push(key);
+  }
+  // A card that left coverage (reclaimed, moved to a non-covered status,
+  // deleted) drops its entry so the map cannot grow without bound.
+  for (const key of stallWarned.keys()) {
+    if (!covered.has(key)) stallWarned.delete(key);
+  }
+  return warned;
 }
 
 export function leaseWindowFor(task) {
@@ -372,13 +477,11 @@ export function isoFromMs(ms) {
           return false;
         }
 
-        const effectiveStallMs = stallWindowForStatus(t.status, stallMs, stageStallMs);
-        if (effectiveStallMs > 0 && t.last_progress_at) {
-          const lastProgMs = Date.parse(t.last_progress_at);
-          if (!Number.isNaN(lastProgMs) && nowMs - lastProgMs >= effectiveStallMs) {
-            candidateReasons.set(t, 'progress_stalled');
-            return true;
-          }
+        // Same predicate the API's stall_deadline_at is derived from.
+        const stallDeadlineMs = stallDeadlineMsFor(t, { stallMs, stageStallMs });
+        if (stallDeadlineMs !== null && nowMs >= stallDeadlineMs) {
+          candidateReasons.set(t, 'progress_stalled');
+          return true;
         }
 
         const expiresMs = Date.parse(t.claim_expires_at);
@@ -418,7 +521,10 @@ export function isoFromMs(ms) {
         }
       }
       if (reclaimed > 0) notify();
-      return { reclaimed: ids, now: nowMs };
+      // After the reclaims, so a card reclaimed in this sweep is no longer
+      // covered and cannot also warn.
+      const stallWarnings = sweepStallWarnings(nowMs, { stallMs, stageStallMs });
+      return { reclaimed: ids, stall_warnings: stallWarnings, now: nowMs };
     });
   }
 

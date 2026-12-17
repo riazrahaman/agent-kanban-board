@@ -106,7 +106,18 @@ credential may also bind `agent_id`, and that bound identity wins over
   privileged callers never move the lease — `STAGE_OWNER_ROLE` in `store.js` —
   except that since v3.24.0 any demotion INTO `READY` releases owner + lease
   whoever makes it, `DONE` keeps the owner for attribution, and a heartbeat on a
-  `READY` card is refused).
+  `READY` card is refused). Every task body (REST + SSE `task`) carries the
+  derived, never-persisted `stall_deadline_at` (ISO-8601, `last_progress_at` +
+  window) and `stall_window_ms`, computed by `withStallFields` from the same
+  `stallWindowMsFor` predicate the reaper's `progress_stalled` branch uses
+  (`store/leases.js`); both are present-but-`null` when the stall check does not
+  cover the card. Heartbeats renew the lease only and never move the deadline.
+  At 80% of that window the reaper sweep emits ONE `stall_warning` per card per
+  window via `emitTaskSignal` (`store/listeners.js`): the diff-listener channel
+  a reclaim uses (SSE `task.stall_warning`, the Telegram notifier, webhooks,
+  audit) but NOT a mutation - no snapshot notify, no serial bump, no card
+  write. Dedupe is in-memory, keyed by `last_progress_at`, so progress re-arms
+  it and a heartbeat does not.
   Lifecycle (v3+, 8 states, `state-machine.js`):
   `BACKLOG -> READY -> PLANNING -> IN_PROGRESS -> IN_REVIEW -> VALIDATION ->
   READY_TO_SHIP -> DONE` plus `BLOCKED`; only `READY` cards can be claimed, and
