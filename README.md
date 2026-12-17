@@ -162,44 +162,64 @@ The board features pluggable persistence:
    - `DONE` tasks whose `completed_at` (falling back to `created_at`/`updated`) is older than `KANBAN_ARCHIVE_AFTER_DAYS` (default `30`; set to `0` to disable) are moved to an archive sink (JSON `tasks/archive/<project>.json`, Git `archive/<project>/<id>.yml`) and tagged with `archived_at`.
    - The sweep runs at boot and lazily before list/archive reads; `GET /api/tasks/archive?project=` returns archived tasks. Archived tasks leave the live set but stay queryable.
 
-   | Env var | Default | Purpose |
-   |---|---|---|
-   | `KANBAN_STORAGE_BACKEND` | `json` | `json` or `git`. |
-   | `KANBAN_DATA_FILE` | `server/tasks.json` | Default-project JSON file. |
-   | `KANBAN_DATA_DIR` | `server/data` | Root for `tasks/<project>.json` and `tasks/archive/<project>.json`. When unset, defaults to an in-repo `server/data` (with a one-time warning) — never a sibling checkout. |
-   | `KANBAN_GIT_DIR` | `server/data` | Git root; `<project>/<id>.yml`, flat root used for default. Same in-repo default as `KANBAN_DATA_DIR`. |
-   | `KANBAN_GIT_COMMIT` | `true` | `false` disables auto-commit. |
-   | `KANBAN_STORAGE_JOURNAL` | *(on)* | Since v3.16.0 each JSON mutation is appended to `<partition>.journal.jsonl` instead of rewriting the whole partition (on by default; `1` still works). Set `0` or `false` to opt out and restore whole-partition rewrites. Replayed on load; compacted into the canonical file past `KANBAN_JOURNAL_COMPACT_BYTES`. An existing data directory without a journal loads unchanged and the journal is created on the first write. Since v3.12.10 every journalled project is discovered at load (including named projects that have not compacted yet), an existing journal is replayed whatever the flag says, and a full save clears the journal, so switching the flag on or off neither loses nor replays writes. Since v3.14.0 which journal lines apply is decided by a generation counter recorded in the canonical file rather than by file timestamps (journals from earlier releases keep the timestamp rule); lines that loading ignores are folded into a new canonical file and the journal is moved aside to `<journal>.stale-<epochms>` with a warning, so a later write cannot revive a purged or superseded card. Each journal append and truncation is synced to disk, which bounds throughput to a few hundred writes per second on slow disks. |
-   | `KANBAN_JOURNAL_COMPACT_BYTES` | `1048576` | Journal size (bytes) that triggers a compaction into the canonical partition file. |
-   | `KANBAN_INLINE_LOG_CAP` | `50` | Newest `agent_logs` entries kept inline per task; older ones spill to a sidecar JSONL under `spill/<project>/`. `0` = unbounded. |
-   | `KANBAN_INLINE_COMMENT_CAP` | `50` | Newest `comments` kept inline per task; older ones spill to the sidecar. `0` = unbounded. |
-   | `KANBAN_AUDIT_LOG` | *(off)* | Set truthy to append every committed mutation as one JSON line to `<data-dir>/audit.jsonl`, readable via `GET /api/audit`. |
-   | `KANBAN_DEFAULT_PROJECT` | `default` | Name of the implicit single-project. |
-   | `KANBAN_ARCHIVE_AFTER_DAYS` | `30` | Age after which `DONE` tasks archive (`0` disables). |
-   | `KANBAN_TRASH_DAYS` | `30` | Age after which soft-deleted tasks are permanently removed from the trash sink (`0` disables the sweep; trash rows persist until then). |
-   | `KANBAN_TELEGRAM_BOT_TOKEN` / `KANBAN_TELEGRAM_CHAT_ID` | *(unset)* | Both required to enable Telegram alerts when the lease reaper returns a task to `READY`. Off when either is unset. |
-   | `KANBAN_NOTIFY_EVENTS` | `lease_expired,orphan_normalized,progress_stalled,stall_warning` | Which reclaim reasons alert, plus `stall_warning` (the early warning at 80% of a card's stall window, before any reclaim). |
-   | `KANBAN_NOTIFY_PROJECTS` | *(all)* | Optional project allow-list for alerts. |
-   | `KANBAN_NOTIFY_INCLUDE_DESC` | `true` | Include a truncated task description in the alert. |
-   | `KANBAN_NOTIFY_MIN_INTERVAL_MS` | `1000` | Minimum gap between Telegram alerts. |
-   | `KANBAN_TELEGRAM_BACKUP_ENABLED` | *(unset)* | v3.17.0 — set truthy to send a full `.tar.gz` backup of ALL board data (every project, archive, trash, settings, journal; no board data stripped; the `.secrets/` master-unlock signing secret is never included) to the Telegram chat once a day. Needs the bot token + chat id above. Use a private chat. |
-   | `KANBAN_TELEGRAM_BACKUP_HOUR` / `KANBAN_TELEGRAM_BACKUP_TZ` | `3` / `Asia/Dubai` | When the daily backup is sent: 03:00 Abu Dhabi time (UTC+4, no DST) by default. Any IANA zone works. |
-   | `KANBAN_CLAIM_TTL_MS` | `600000` | Default lease window (10 min) used when a claim passes no `lease_ms`. |
-   | `KANBAN_MIN_LEASE_MS` | `60000` | Lower bound a requested `lease_ms` is clamped to (1 min). |
-   | `KANBAN_MAX_LEASE_MS` | `7200000` | Upper bound a requested `lease_ms` is clamped to (2 h). |
-   | `KANBAN_HOLDER_WRITE_RENEWS_ALL` | `1` | When on, a holder's log/PATCH/claim also re-arms all its other leases (scoped to the same project as the write). |
-   | `KANBAN_MAX_CLAIMS_PER_AGENT` | *(unlimited)* | Cap on active claims one agent may hold at once. A fresh claim past the cap gets a `409 claim_limit`. Privileged roles (runner/system/human/admin) are exempt. |
-   | `KANBAN_ORPHAN_GRACE_MS` | `300000` | How long an ownerless ACTIVE task may sit untouched before the reaper normalizes it to READY. Decoupled from the claim TTL (raising the TTL does not stretch this window). Anchored on `updated`, so any later write resets it. `0` reaps orphans immediately. |
-   | `KANBAN_BOARD_URL` | `https://agent-kanban.riazrahaman.com` | Base URL used in the alert's deep link (`?project=`). |
-   | `KANBAN_READ_AUTH` | `off` | Set to `token` to require a credential on every read (GET/SSE). `EventSource` cannot set headers, so browsers exchange their token for a 60 s single-use ticket via `POST /api/auth/stream-ticket` and append `?ticket=`. Tickets are typed and verified separately from session tokens (v3.12.10), so neither can stand in for the other, and a ticket carries the credential's bound `agent_id`. Unset/`off`/`0` keeps reads open. Health probes stay open; the absolute backup directory in the health `backup` block is shown only to callers authorised for all projects. |
-   | `KANBAN_MASTER_PASSWORD` | *(unset)* | Optional master password for **card details**. Unset: every reader gets full cards, as before. Set (12+ characters; startup refuses a value equal to any token or to `KANBAN_AUTH_SECRET`): the board stays publicly viewable, but `description`, `agent_logs`, `comments`, `metadata` and `GET /api/tasks/:id/logs` are served only to a caller with a board token or the master unlock. See [Security & Authentication](#security--authentication). |
-   | `KANBAN_MAX_SSE_STREAMS` | `100` | Cap on concurrent `/api/events` streams. Over-cap requests get a 503 (before any SSE headers). A negative value disables the cap. |
-   | `KANBAN_MAX_SSE_STREAMS_PER_IP` | `20` | Cap on concurrent `/api/events` streams per client IP (same 503). A negative value disables the per-IP cap; the global cap still applies. Keys on `req.ip`, so it depends on `KANBAN_TRUST_PROXY` being set correctly for your deployment. |
-   | `KANBAN_AUTH_RATE_LIMIT_PER_MIN` | `60` *(or `KANBAN_RATE_LIMIT_PER_MIN` when that is set)* | Failed auth attempts (401/403) per client address per window on mutations, gated reads and the session/ticket handshakes. Failures over the limit are answered 429 (`retry_after_ms`, `Retry-After`) while valid credentials are still served; an address over 10× the limit is refused outright until the window ends. `0` disables it. Forwarding headers are ignored unless `KANBAN_TRUST_PROXY` is set. |
-   | `KANBAN_SESSION_NONCE_MODE` | `required` | Session handshake proof mode (`required` is the default since v3.14.0). By default `POST /api/auth/session` needs a fresh single-use `server_nonce` from `POST /api/auth/challenge`. Only the exact value `legacy` accepts the old challenge-less proof (logged as a startup warning); any other value means `required`. |
-   | `KANBAN_ADMIN_TOKEN` | *(unset)* | Admin credential spanning every project. Destructive operations (delete, purge, trash restore/hard-delete) need it, or a privileged session, in every auth mode; a declared `X-Agent-Role: admin` is not enough. With only `KANBAN_AUTH_TOKEN` set and no admin token, those operations return 403 (startup warning). Must differ from `KANBAN_AUTH_TOKEN` and every token in `KANBAN_PROJECT_TOKENS`; the server refuses to start otherwise (the error names the variables, not the values). |
+### Environment variables
 
-   ---
+Variables marked † have more detail in the notes below the table. The complete generated list is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `KANBAN_STORAGE_BACKEND` | `json` | `json` or `git`. |
+| `KANBAN_DATA_FILE` | `server/tasks.json` | Default-project JSON file. |
+| `KANBAN_DATA_DIR` † | `server/data` | Root for per-project JSON files and their archives. |
+| `KANBAN_GIT_DIR` † | `server/data` | Git root for the `git` backend. |
+| `KANBAN_GIT_COMMIT` | `true` | `false` disables auto-commit. |
+| `KANBAN_STORAGE_JOURNAL` † | *(on)* | Append each JSON mutation to a journal instead of rewriting the whole file. `0` or `false` opts out. |
+| `KANBAN_JOURNAL_COMPACT_BYTES` | `1048576` | Journal size (bytes) that triggers a compaction into the canonical partition file. |
+| `KANBAN_INLINE_LOG_CAP` | `50` | Newest `agent_logs` entries kept inline per task; older ones spill to a sidecar JSONL under `spill/<project>/`. `0` = unbounded. |
+| `KANBAN_INLINE_COMMENT_CAP` | `50` | Newest `comments` kept inline per task; older ones spill to the sidecar. `0` = unbounded. |
+| `KANBAN_AUDIT_LOG` | *(off)* | Set truthy to append every committed mutation as one JSON line to `<data-dir>/audit.jsonl`, readable via `GET /api/audit`. |
+| `KANBAN_DEFAULT_PROJECT` | `default` | Name of the implicit single-project. |
+| `KANBAN_ARCHIVE_AFTER_DAYS` | `30` | Age after which `DONE` tasks archive (`0` disables). |
+| `KANBAN_TRASH_DAYS` | `30` | Age after which soft-deleted tasks are permanently removed from the trash sink (`0` disables the sweep; trash rows persist until then). |
+| `KANBAN_TELEGRAM_BOT_TOKEN`<br>`KANBAN_TELEGRAM_CHAT_ID` | *(unset)* | Both required to enable Telegram alerts when the lease reaper returns a task to `READY`. Off when either is unset. |
+| `KANBAN_NOTIFY_EVENTS` † | *(all four)* | Which reclaim reasons and warnings send an alert. |
+| `KANBAN_NOTIFY_PROJECTS` | *(all)* | Optional project allow-list for alerts. |
+| `KANBAN_NOTIFY_INCLUDE_DESC` | `true` | Include a truncated task description in the alert. |
+| `KANBAN_NOTIFY_MIN_INTERVAL_MS` | `1000` | Minimum gap between Telegram alerts. |
+| `KANBAN_TELEGRAM_BACKUP_ENABLED` † | *(unset)* | Send a full daily backup of all board data to the Telegram chat. |
+| `KANBAN_TELEGRAM_BACKUP_HOUR`<br>`KANBAN_TELEGRAM_BACKUP_TZ` | `3`<br>`Asia/Dubai` | When the daily backup is sent: 03:00 Abu Dhabi time (UTC+4, no DST) by default. Any IANA zone works. |
+| `KANBAN_CLAIM_TTL_MS` | `600000` | Default lease window (10 min) used when a claim passes no `lease_ms`. |
+| `KANBAN_MIN_LEASE_MS` | `60000` | Lower bound a requested `lease_ms` is clamped to (1 min). |
+| `KANBAN_MAX_LEASE_MS` | `7200000` | Upper bound a requested `lease_ms` is clamped to (2 h). |
+| `KANBAN_HOLDER_WRITE_RENEWS_ALL` | `1` | When on, a holder's log/PATCH/claim also re-arms all its other leases (scoped to the same project as the write). |
+| `KANBAN_MAX_CLAIMS_PER_AGENT` † | *(unlimited)* | Cap on active claims one agent may hold at once. |
+| `KANBAN_ORPHAN_GRACE_MS` † | `300000` | How long an ownerless active task may sit before it returns to `READY`. |
+| `KANBAN_BOARD_URL` | *(hosted board)* | Base URL used in the alert's deep link (`?project=`). Default: `https://agent-kanban.riazrahaman.com`. |
+| `KANBAN_READ_AUTH` † | `off` | Set to `token` to require a credential on every read. |
+| `KANBAN_MASTER_PASSWORD` † | *(unset)* | Optional master password for card details. |
+| `KANBAN_MAX_SSE_STREAMS` | `100` | Cap on concurrent `/api/events` streams. Over-cap requests get a 503 (before any SSE headers). A negative value disables the cap. |
+| `KANBAN_MAX_SSE_STREAMS_PER_IP` † | `20` | Cap on concurrent `/api/events` streams per client IP. |
+| `KANBAN_AUTH_RATE_LIMIT_PER_MIN` † | `60` | Failed auth attempts allowed per client address per window. `0` disables it. |
+| `KANBAN_SESSION_NONCE_MODE` † | `required` | Session handshake proof mode. `legacy` accepts the old challenge-less proof. |
+| `KANBAN_ADMIN_TOKEN` † | *(unset)* | Admin credential spanning every project; needed for destructive operations. |
+
+**Notes**
+
+- **`KANBAN_DATA_DIR`**: Root for `tasks/<project>.json` and `tasks/archive/<project>.json`. When unset, defaults to an in-repo `server/data` (with a one-time warning) — never a sibling checkout.
+- **`KANBAN_GIT_DIR`**: Git root; `<project>/<id>.yml`, flat root used for default. Same in-repo default as `KANBAN_DATA_DIR`.
+- **`KANBAN_STORAGE_JOURNAL`**: Since v3.16.0 each JSON mutation is appended to `<partition>.journal.jsonl` instead of rewriting the whole partition (on by default; `1` still works). Set `0` or `false` to opt out and restore whole-partition rewrites. Replayed on load; compacted into the canonical file past `KANBAN_JOURNAL_COMPACT_BYTES`. An existing data directory without a journal loads unchanged and the journal is created on the first write. Since v3.12.10 every journalled project is discovered at load (including named projects that have not compacted yet), an existing journal is replayed whatever the flag says, and a full save clears the journal, so switching the flag on or off neither loses nor replays writes. Since v3.14.0 which journal lines apply is decided by a generation counter recorded in the canonical file rather than by file timestamps (journals from earlier releases keep the timestamp rule); lines that loading ignores are folded into a new canonical file and the journal is moved aside to `<journal>.stale-<epochms>` with a warning, so a later write cannot revive a purged or superseded card. Each journal append and truncation is synced to disk, which bounds throughput to a few hundred writes per second on slow disks.
+- **`KANBAN_NOTIFY_EVENTS`**: Default: `lease_expired`, `orphan_normalized`, `progress_stalled`, `stall_warning`. Which reclaim reasons alert, plus `stall_warning` (the early warning at 80% of a card's stall window, before any reclaim).
+- **`KANBAN_TELEGRAM_BACKUP_ENABLED`**: v3.17.0 — set truthy to send a full `.tar.gz` backup of ALL board data (every project, archive, trash, settings, journal; no board data stripped; the `.secrets/` master-unlock signing secret is never included) to the Telegram chat once a day. Needs the bot token + chat id above. Use a private chat.
+- **`KANBAN_MAX_CLAIMS_PER_AGENT`**: Cap on active claims one agent may hold at once. A fresh claim past the cap gets a `409 claim_limit`. Privileged roles (runner/system/human/admin) are exempt.
+- **`KANBAN_ORPHAN_GRACE_MS`**: How long an ownerless ACTIVE task may sit untouched before the reaper normalizes it to READY. Decoupled from the claim TTL (raising the TTL does not stretch this window). Anchored on `updated`, so any later write resets it. `0` reaps orphans immediately.
+- **`KANBAN_READ_AUTH`**: Set to `token` to require a credential on every read (GET/SSE). `EventSource` cannot set headers, so browsers exchange their token for a 60 s single-use ticket via `POST /api/auth/stream-ticket` and append `?ticket=`. Tickets are typed and verified separately from session tokens (v3.12.10), so neither can stand in for the other, and a ticket carries the credential's bound `agent_id`. Unset/`off`/`0` keeps reads open. Health probes stay open; the absolute backup directory in the health `backup` block is shown only to callers authorised for all projects.
+- **`KANBAN_MASTER_PASSWORD`**: Optional master password for **card details**. Unset: every reader gets full cards, as before. Set (12+ characters; startup refuses a value equal to any token or to `KANBAN_AUTH_SECRET`): the board stays publicly viewable, but `description`, `agent_logs`, `comments`, `metadata` and `GET /api/tasks/:id/logs` are served only to a caller with a board token or the master unlock. See [Security & Authentication](#security--authentication).
+- **`KANBAN_MAX_SSE_STREAMS_PER_IP`**: Cap on concurrent `/api/events` streams per client IP (same 503). A negative value disables the per-IP cap; the global cap still applies. Keys on `req.ip`, so it depends on `KANBAN_TRUST_PROXY` being set correctly for your deployment.
+- **`KANBAN_AUTH_RATE_LIMIT_PER_MIN`**: Default: `60` (or `KANBAN_RATE_LIMIT_PER_MIN` when that is set). Failed auth attempts (401/403) per client address per window on mutations, gated reads and the session/ticket handshakes. Failures over the limit are answered 429 (`retry_after_ms`, `Retry-After`) while valid credentials are still served; an address over 10× the limit is refused outright until the window ends. `0` disables it. Forwarding headers are ignored unless `KANBAN_TRUST_PROXY` is set.
+- **`KANBAN_SESSION_NONCE_MODE`**: Session handshake proof mode (`required` is the default since v3.14.0). By default `POST /api/auth/session` needs a fresh single-use `server_nonce` from `POST /api/auth/challenge`. Only the exact value `legacy` accepts the old challenge-less proof (logged as a startup warning); any other value means `required`.
+- **`KANBAN_ADMIN_TOKEN`**: Admin credential spanning every project. Destructive operations (delete, purge, trash restore/hard-delete) need it, or a privileged session, in every auth mode; a declared `X-Agent-Role: admin` is not enough. With only `KANBAN_AUTH_TOKEN` set and no admin token, those operations return 403 (startup warning). Must differ from `KANBAN_AUTH_TOKEN` and every token in `KANBAN_PROJECT_TOKENS`; the server refuses to start otherwise (the error names the variables, not the values).
+
+---
 
 ## Security & Authentication
 
