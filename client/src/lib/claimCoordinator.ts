@@ -372,3 +372,35 @@ export function shouldAutoClaimNow(
   if (opts.held && reconcileHeldLeases(opts.held, tasks, agentId, nowMs).size > 0) return false
   return shouldAutoClaim(tasks, agentId, nowMs)
 }
+
+/** Longest exponential claim backoff, in ms. */
+export const CLAIM_BACKOFF_CAP_MS = 60000
+/** Ceiling on an honoured server `Retry-After`, so a bad value cannot park the agent. */
+export const MAX_RETRY_AFTER_MS = 600000
+
+/**
+ * Claim failures that will keep failing if retried every tick: the agent is at
+ * its claim cap (`409 claim_limit`, until one of its cards leaves an active
+ * stage) or the board is rate-limiting it (`429`).
+ */
+export function isClaimBackoffError(status: unknown, reason: unknown): boolean {
+  return status === 429 || (status === 409 && reason === 'claim_limit')
+}
+
+/**
+ * How many coordinator ticks to skip after the `failures`-th consecutive
+ * backoff failure. Counted in ticks rather than wall-clock time so the delay
+ * follows the loop's own cadence (and tests need no clock): the first failure
+ * retries on the next tick as before, then 2, 4, 8... intervals, capped at
+ * ~`CLAIM_BACKOFF_CAP_MS`. A server `Retry-After` is honoured when longer.
+ */
+export function claimBackoffTicks(failures: number, intervalMs: number, retryAfterMs?: number): number {
+  const interval = Math.max(1, intervalMs)
+  const capTicks = Math.max(0, Math.ceil(CLAIM_BACKOFF_CAP_MS / interval) - 1)
+  const exponent = Math.min(Math.max(0, failures - 1), 30)
+  const backoff = Math.min(capTicks, 2 ** exponent - 1)
+  const honoured = typeof retryAfterMs === 'number' && retryAfterMs > 0
+    ? Math.ceil(Math.min(retryAfterMs, MAX_RETRY_AFTER_MS) / interval) - 1
+    : 0
+  return Math.max(backoff, honoured)
+}

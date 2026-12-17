@@ -280,3 +280,29 @@ test('a READY card I own becomes held again once it re-enters an active stage', 
   // Legacy v2 name for the same stage behaves the same way.
   assert.equal(coord.isMineHeld({ ...working, status: 'BUILDING' }, 'agentA', now), true)
 })
+
+// --- claim backoff (claim-fix-claim-limit-backoff) ----------------------
+
+test('isClaimBackoffError covers claim_limit 409s and 429s only', () => {
+  assert.equal(coord.isClaimBackoffError(429, undefined), true)
+  assert.equal(coord.isClaimBackoffError(409, 'claim_limit'), true)
+  assert.equal(coord.isClaimBackoffError(409, 'dependency_unsatisfied'), false)
+  assert.equal(coord.isClaimBackoffError(409, undefined), false)
+  assert.equal(coord.isClaimBackoffError(500, 'claim_limit'), false)
+})
+
+test('claimBackoffTicks doubles per failure, caps near 60s, and honours Retry-After', () => {
+  const interval = 5000
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => coord.claimBackoffTicks(n, interval)), [0, 1, 3, 7, 11])
+  // Cap: (skip + 1) intervals ~= 60s, however many failures.
+  assert.equal((coord.claimBackoffTicks(50, interval) + 1) * interval, 60000)
+  assert.equal((coord.claimBackoffTicks(1e6, 5) + 1) * 5, 60000)
+  // Retry-After wins when it asks for longer than the exponential step...
+  assert.equal((coord.claimBackoffTicks(1, interval, 30000) + 1) * interval, 30000)
+  // ...is rounded up to whole ticks, never retried early...
+  assert.equal(coord.claimBackoffTicks(1, interval, 7000), 1)
+  // ...and never shortens the exponential step.
+  assert.equal(coord.claimBackoffTicks(4, interval, 1000), 7)
+  // An absurd Retry-After is clamped to MAX_RETRY_AFTER_MS.
+  assert.equal((coord.claimBackoffTicks(1, interval, 1e12) + 1) * interval, coord.MAX_RETRY_AFTER_MS)
+})
