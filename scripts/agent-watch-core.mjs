@@ -15,8 +15,13 @@ export const EXIT = Object.freeze({
   USAGE: 64,
 });
 
-// The statuses in which a card is held (server state-machine ACTIVE_STATUSES).
-export const HELD_STATUSES = new Set(['PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION', 'READY_TO_SHIP']);
+// The statuses in which a card is "held" for the watcher: exactly the statuses
+// the server's reaper can warn about or reclaim (server/store/leases.js
+// leaseExpiryMsFor: ACTIVE_STATUSES minus READY_TO_SHIP). READY_TO_SHIP still
+// carries an owner and a lease, but the reaper never warns or reclaims it, so
+// it is finished work: not watched, and it does not block --until-free.
+// kanban.agentwatch.test.js pins this set to the server's predicate per status.
+export const HELD_STATUSES = new Set(['PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION']);
 const GONE_KINDS = new Set(['deleted', 'removed', 'archived']);
 
 const norm = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
@@ -150,9 +155,11 @@ export function createSseParser() {
     const frames = [];
     let idx;
     // Frames end at a blank line; accept \n\n and \r\n\r\n.
-    while ((idx = buf.search(/\r?\n\r?\n/)) !== -1) {
+    let m;
+    while ((m = /\r?\n\r?\n/.exec(buf)) !== null) {
+      idx = m.index;
       const raw = buf.slice(0, idx);
-      buf = buf.slice(idx + (buf[idx] === '\r' ? 4 : 2));
+      buf = buf.slice(idx + m[0].length);
       let event = 'message';
       const data = [];
       for (const line of raw.split(/\r?\n/)) {
@@ -176,7 +183,7 @@ export function parseArgs(argv, env = {}) {
     url: env.KANBAN_URL || 'http://localhost:4000/api',
     project: env.KANBAN_PROJECT || '',
     agentId: env.KANBAN_AGENT_ID || '',
-    leaseMarginMin: env.KANBAN_WATCH_LEASE_MARGIN_MIN !== undefined && env.KANBAN_WATCH_LEASE_MARGIN_MIN !== ''
+    leaseMarginMin: env.KANBAN_WATCH_LEASE_MARGIN_MIN !== undefined && env.KANBAN_WATCH_LEASE_MARGIN_MIN.trim() !== ''
       ? Number(env.KANBAN_WATCH_LEASE_MARGIN_MIN) : 2,
     untilFree: false,
     help: false,
@@ -196,7 +203,13 @@ export function parseArgs(argv, env = {}) {
       case '--url': { const v = val(); if (v !== null) opts.url = v; break; }
       case '--project': { const v = val(); if (v !== null) opts.project = v; break; }
       case '--agent': case '--agent-id': { const v = val(); if (v !== null) opts.agentId = v; break; }
-      case '--lease-margin': { const v = val(); if (v !== null) opts.leaseMarginMin = Number(v); break; }
+      case '--lease-margin': {
+        const v = val();
+        if (v === null) break;
+        // Number('') is 0: an empty value must not silently disable the margin.
+        opts.leaseMarginMin = v.trim() === '' ? NaN : Number(v);
+        break;
+      }
       case '--until-free': opts.untilFree = true; break;
       case '-h': case '--help': opts.help = true; break;
       case '--token':
