@@ -36,7 +36,14 @@
 
 import { EXIT, createSseParser, decideFrame, decideTick, initialHeld, parseArgs } from './agent-watch-core.mjs';
 
-const PING_TIMEOUT_MS = 65_000; // the server pings every 20 s
+// The server pings every 20 s. The same watchdog also bounds connecting:
+// it is armed BEFORE the ticket mint and the /events request, so a proxy that
+// stalls before sending headers fails as "stream lost" within this window.
+// KANBAN_WATCH_PING_TIMEOUT_MS overrides it (tests only).
+const PING_TIMEOUT_MS = Number(process.env.KANBAN_WATCH_PING_TIMEOUT_MS) > 0
+  ? Number(process.env.KANBAN_WATCH_PING_TIMEOUT_MS) : 65_000;
+// A stalled ticket mint gives up early and falls back to the bearer header.
+const MINT_TIMEOUT_MS = Math.min(15_000, Math.floor(PING_TIMEOUT_MS / 3));
 const TICK_MS = 15_000;
 
 const { opts, errors } = parseArgs(process.argv.slice(2), process.env);
@@ -94,7 +101,7 @@ async function mintTicket() {
       method: 'POST',
       headers: { ...baseHeaders(), 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ project: opts.project }),
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(MINT_TIMEOUT_MS)]),
     });
     if (!res.ok) return null;
     const body = await res.json();
@@ -104,13 +111,16 @@ async function mintTicket() {
   }
 }
 
-function armPing() {
+function armPing(what = 'no data or ping') {
   clearTimeout(pingTimer);
-  pingTimer = setTimeout(() => finish(EXIT.STREAM_LOST, `stream lost: no data or ping for ${PING_TIMEOUT_MS / 1000}s`), PING_TIMEOUT_MS);
+  pingTimer = setTimeout(() => finish(EXIT.STREAM_LOST, `stream lost: ${what} for ${PING_TIMEOUT_MS / 1000}s`), PING_TIMEOUT_MS);
 }
 
 async function main() {
+  // Pre-armed: finish() aborts the controller, which cancels a hung fetch.
+  armPing('no response from the board');
   const ticket = await mintTicket();
+  if (finished) return;
   const qs = new URLSearchParams({ project: opts.project, prime: '1' });
   if (ticket) qs.set('ticket', ticket);
   const headers = { ...baseHeaders(), Accept: 'text/event-stream' };
@@ -120,6 +130,7 @@ async function main() {
   try {
     res = await fetch(`${opts.url}/events?${qs}`, { headers, signal: controller.signal });
   } catch (err) {
+    if (finished) return;
     return finish(EXIT.STREAM_LOST, `stream lost: cannot connect to ${opts.url}/events (${err?.cause?.code || err?.message || 'error'})`);
   }
   if (!res.ok || !res.body) {
