@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import type { Task, TaskStatus } from '../types'
 import TaskCard from './TaskCard'
+import StageIcon from './StageIcon'
 import { capCards } from '../lib/phoneBoard'
 
 type Props = {
@@ -66,9 +67,11 @@ function Column({ status, title, stepNumber, tasks, onOpen, showProject = false,
   // Per-column "Show N more" state: persists while the column is mounted.
   const [expanded, setExpanded] = useState(false)
   const { shown, hidden } = capCards(tasks, cardLimit, expanded)
-  const isDone = status === 'DONE' || status === 'done'
-  const isBlocked = status === 'BLOCKED' || status === 'blocked'
+  // One normalisation drives the accent, the dimming, the count chip and the
+  // stage icon, so a mixed-case status ("Blocked") styles the same everywhere.
   const normalizedStatus = String(status).toUpperCase()
+  const isDone = normalizedStatus === 'DONE'
+  const isBlocked = normalizedStatus === 'BLOCKED'
   const topAccent = accentClass ?? COLUMN_ACCENTS[normalizedStatus] ?? 'border-t-2 border-t-line'
 
   return (
@@ -89,6 +92,7 @@ function Column({ status, title, stepNumber, tasks, onOpen, showProject = false,
               {stepNumber}
             </span>
           )}
+          <StageIcon status={normalizedStatus} className={isBlocked ? 'text-fail' : 'text-muted'} />
           <h2 className="truncate font-mono text-xs font-semibold uppercase tracking-wider text-ink">
             {title}
           </h2>

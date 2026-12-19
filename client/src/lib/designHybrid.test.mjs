@@ -209,3 +209,93 @@ test('the task sheet uses the same sans metadata; ids, stages and timestamps sta
   assert.match(sheet, /font-mono uppercase tracking-wider \$\{PRIORITY_BADGE/, 'the priority chip stays uppercase mono')
   assert.match(sheet, /font-mono text-\[11px\] text-muted"\s+title=\{formatStageOwners/, 'stage owners (stage names) stay mono')
 })
+
+// Design hybrid R2: the strong red means trouble, never importance.
+const DANGER = /\b(?:bg|text|border(?:-[lrtb])?)-(?:fail|down)(?:-bg)?\b/
+
+test('HIGH priority uses the --prio accent, never the danger (fail/down) token', () => {
+  const priority = read('priority.ts')
+  const badge = Object.fromEntries([...priority.matchAll(/^\s+(high|medium|low): '([^']+)',$/gm)].map((m) => [m[1], m[2]]))
+  assert.deepEqual(Object.keys(badge), ['high', 'medium', 'low'])
+  assert.match(badge.high, /\btext-prio\b/)
+  assert.match(badge.high, /\bbg-prio-bg\b/)
+  for (const [level, cls] of Object.entries(badge)) assert.doesNotMatch(cls, DANGER, `${level} priority must not use the danger token`)
+  // HIGH is the only warm priority: medium no longer borrows the review amber.
+  assert.doesNotMatch(badge.medium, /warn|prio/)
+  assert.equal(badge.medium, 'bg-muted-bg text-ink border-line', 'medium is the plain neutral chip')
+  const edge = priority.match(/PRIORITY_HIGH_EDGE = '([^']+)'/)[1]
+  assert.match(edge, /\bborder-r-prio\b/)
+  assert.doesNotMatch(edge, DANGER)
+
+  const card = read('components/TaskCard.tsx')
+  assert.match(card, /isHigh \? PRIORITY_HIGH_EDGE : ''/)
+  assert.doesNotMatch(card, /border-r-fail/)
+  const sheet = read('components/TaskSheet.tsx')
+  assert.match(sheet, /import \{[^}]*\bPRIORITY_BADGE\b[^}]*\} from '\.\.\/priority'/, 'the sheet reads the shared priority map')
+  assert.doesNotMatch(sheet, /const PRIORITY_BADGE/, 'no forked sheet-only priority palette')
+  assert.match(css, /--color-prio: var\(--prio\);/)
+  assert.match(css, /--color-prio-bg: var\(--prio-bg\);/)
+})
+
+test('the --prio accent clears 4.5:1 text and 3:1 non-text, and differs from danger, in both themes', () => {
+  for (const [name, t] of [['light', LIGHT], ['dark', DARK]]) {
+    assert.ok(t.prio && t['prio-bg'], `${name} defines --prio and --prio-bg`)
+    assert.notEqual(t.prio.toLowerCase(), t.fail === 'var(--down)' ? t.down.toLowerCase() : t.fail.toLowerCase())
+    const chip = over(t['prio-bg'], t.surface)
+    const text = contrast(t.prio, chip)
+    assert.ok(text >= 4.5, `${name} HIGH chip text: ${text.toFixed(2)}:1 < 4.5:1`)
+    for (const where of ['surface', 'bg']) {
+      const edge = contrast(t.prio, t[where])
+      assert.ok(edge >= 3, `${name} HIGH edge on ${where}: ${edge.toFixed(2)}:1 < 3:1`)
+    }
+  }
+})
+
+test('BLOCKED uses the danger token on the status chip, card stripe and column accent', async () => {
+  const { statusStyle } = await import('../status.js')
+  const blocked = statusStyle('BLOCKED')
+  assert.equal(blocked.stripe, 'border-l-fail')
+  assert.match(blocked.badge, /\bbg-fail-bg\b/)
+  assert.match(blocked.badge, /\btext-fail\b/)
+  for (const status of ['BACKLOG', 'READY', 'PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION', 'READY_TO_SHIP', 'DONE']) {
+    const s = statusStyle(status)
+    assert.doesNotMatch(`${s.stripe} ${s.badge}`, DANGER, `${status} must not borrow the danger token`)
+  }
+  assert.match(read('components/Column.tsx'), /BLOCKED: 'border-t-2 border-t-fail'/)
+  for (const [name, t] of [['light', LIGHT], ['dark', DARK]]) {
+    const fail = t.fail === 'var(--down)' ? t.down : t.fail
+    const failBg = t['fail-bg'] === 'var(--down-bg)' ? t['down-bg'] : t['fail-bg']
+    const ratio = contrast(fail, over(failBg, t.surface))
+    assert.ok(ratio >= 4.5, `${name} BLOCKED chip text: ${ratio.toFixed(2)}:1 < 4.5:1`)
+  }
+})
+
+test('stage icons: only BLOCKED and DONE get one, decorative and aria-hidden', () => {
+  const icon = read('components/StageIcon.tsx')
+  assert.match(icon, /STAGE_ICON_STATUSES = \['BLOCKED', 'DONE'\] as const/)
+  assert.match(icon, /if \(normalized !== 'BLOCKED' && normalized !== 'DONE'\) return null/)
+  assert.match(icon, /aria-hidden="true"/)
+  assert.match(icon, /focusable="false"/)
+  assert.match(icon, /stroke="currentColor"/, 'monochrome: inherits the label colour')
+  assert.doesNotMatch(icon, /aria-label|role="img"|<title>/, 'the text label carries the meaning')
+  // No icon dependency: inline SVG only.
+  const pkg = JSON.parse(readFileSync(join(SRC, '..', 'package.json'), 'utf8'))
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['react', 'react-dom'])
+
+  // Shown on the status chip (card + sheet both render StatusBadge) and the column header.
+  const badge = read('components/StatusBadge.tsx')
+  assert.match(badge, /<StageIcon status=\{normalized\} \/>\s*\{marker\}\{normalized\}/)
+  const column = read('components/Column.tsx')
+  assert.match(column, /<StageIcon status=\{normalizedStatus\}[^>]*\/>\s*<h2/)
+  for (const file of ['components/TaskCard.tsx', 'components/TaskSheet.tsx']) assert.match(read(file), /<StatusBadge status=/, `${file} shows the status chip`)
+
+  // Nothing else draws a stage icon, and no other stage name appears in the icon.
+  for (const file of sourceFiles(SRC)) {
+    if (/StageIcon\.tsx$|StatusBadge\.tsx$|Column\.tsx$/.test(file)) continue
+    assert.doesNotMatch(read(file), /<StageIcon\b/, `${file} must not add stage icons elsewhere`)
+  }
+  // Whole-word match: \bREADY\b does not hit READY_TO_SHIP and vice versa.
+  for (const other of ['BACKLOG', 'READY', 'PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION', 'READY_TO_SHIP']) {
+    assert.doesNotMatch(icon, new RegExp(`\\b${other}\\b`), `${other} gets no icon`)
+  }
+})
