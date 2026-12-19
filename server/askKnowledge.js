@@ -108,6 +108,12 @@ CLAIMS & LEASES
   notifier, webhooks, audit). It is NOT a write and NOT progress (no version/updated/
   last_progress_at change), is not repeated by later sweeps, and is re-armed only by
   progress. A card already past its deadline is reclaimed (progress_stalled), not warned.
+- lease_warning: the lease twin. At 80% of a held card's lease window (claim_lease_ms, else
+  KANBAN_CLAIM_TTL_MS) without a renewal, the sweep emits ONE lease_warning per card per lease
+  window on the same channels (SSE task.lease_warning, Telegram, webhooks, audit). Not a write;
+  re-armed only when the lease is renewed (heartbeat, claim, holder write). A log by another
+  agent id is progress but does not renew the holder's lease. scripts/agent-watch.mjs follows
+  the SSE stream and exits on stall_warning/lease_warning/reclaimed for one holder's cards.
 - Lease CUSTODY follows the stage (v3.21.0): on a committed status transition by a
   functional-role caller, assigned_agent + claim_expires_at move to the acting agent when
   their role is the expected worker for the target stage (PLANNING->planner,
