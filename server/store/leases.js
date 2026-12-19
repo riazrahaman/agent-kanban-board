@@ -336,6 +336,17 @@ export function leaseWindowFor(task) {
   return task.claim_lease_ms ?? getClaimTtlMs();
 }
 
+// v3.29.1: true when the card carries a lease that has already expired at
+// `nowMs` (claim_expires_at <= now), whether or not the reaper has swept it
+// yet. Holder writes (PATCH, heartbeat, log) use it under the mutation lock so
+// a lapsed lease is never renewed back to life. A card with no lease is not
+// "lapsed" (there is nothing to resurrect).
+export function leaseLapsedAt(task, nowMs) {
+  if (!task || task.claim_expires_at === null || task.claim_expires_at === undefined) return false;
+  const expiresMs = Date.parse(task.claim_expires_at);
+  return !Number.isFinite(expiresMs) || expiresMs <= nowMs;
+}
+
 export function resolveLeaseMs(requested) {
   if (requested === undefined || requested === null || requested === '') {
     // No explicit request (including an empty `?lease_ms=`): the lease keeps

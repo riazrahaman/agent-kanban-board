@@ -321,16 +321,48 @@ describe('KB-10 claim lease + reaper (§2.4)', () => {
       const claim = await jsonRequest(baseUrl, '/api/tasks/reap-race/claim', {
         method: 'POST', headers: headers(undefined, 'holder'), body: JSON.stringify({ agent_id: 'holder' }),
         });
-      const task = store.getTask('reap-race');
-      const t = Date.now() - 1000; // lease already in the past
+      // v3.29.1: the lease is still LIVE when the heartbeat lands (a lapsed one
+      // can no longer be renewed - see 9b), and the sweep runs at a tick where
+      // the OLD expiry would already have passed. The renew commits first
+      // (mutating the lock), so the sweep re-reads a fresh expiry and skips it.
+      const t = Date.now() + 1000;
       await setExpiry('reap-race', t);
-        // Renew THEN sweep, both at the same injected tick. The renew commits first
-       // (mutating the lock), so the sweep re-reads a fresh expiry and skips it.
-      await store.renewLease('reap-race', 'holder', { caller: { role: 'builder' }, now: t + 10 });
+      const beat = await store.renewLease('reap-race', 'holder', { caller: { role: 'builder' } });
+      assert.equal(beat.status, 200, 'a live lease renews');
       const res = await store.reapExpiredClaims({ now: t + 10 });
       assert.ok(!res.reclaimed.includes('default/reap-race'), 'renew landed first -> it is not reaped');
       assert.equal(store.getTask('reap-race').status, 'IN_PROGRESS', 'surviving lease stays IN_PROGRESS');
       assert.equal(store.getTask('reap-race').assigned_agent, 'holder', 'ownership retained');
+      });
+
+  it('9b. v3.29.1: a heartbeat on a lapsed-but-unswept lease is refused and does not resurrect it', async () => {
+      await jsonRequest(baseUrl, '/api/tasks', {
+        method: 'POST', headers: headers(), body: taskBody('reap-lapsed', 'Lapsed heartbeat'),
+        });
+      await jsonRequest(baseUrl, '/api/tasks/reap-lapsed/claim', {
+        method: 'POST', headers: headers(undefined, 'holder'), body: JSON.stringify({ agent_id: 'holder' }),
+        });
+      const dead = Date.now() - 1000;
+      await setExpiry('reap-lapsed', dead);
+      const before = structuredClone(store.getTask('reap-lapsed'));
+      // Holder, then a privileged caller (legacy direct callers are privileged):
+      // neither may revive it.
+      for (const caller of [{ role: 'builder', agent_id: 'holder' }, {}]) {
+        const beat = await store.renewLease('reap-lapsed', 'holder', { caller });
+        assert.equal(beat.status, 409, 'a lapsed lease cannot be heartbeated back');
+        assert.equal(beat.reason, 'not_lease_holder');
+      }
+      // Over HTTP too.
+      const http = await jsonRequest(baseUrl, '/api/tasks/reap-lapsed/heartbeat', {
+        method: 'POST', headers: headers(undefined, 'holder'), body: JSON.stringify({ agent_id: 'holder' }),
+        });
+      assert.equal(http.response.status, 409);
+      assert.equal(http.body.reason, 'not_lease_holder');
+      const after = store.getTask('reap-lapsed');
+      assert.equal(after.claim_expires_at, before.claim_expires_at, 'expiry untouched');
+      assert.equal(after.version, before.version, 'nothing written');
+      const res = await store.reapExpiredClaims({ now: Date.now() });
+      assert.ok(res.reclaimed.includes('default/reap-lapsed'), 'the reaper still gets it');
       });
 
   it('10. race: the reaper beats a heartbeat (renew then sees the lease lost)', async () => {
