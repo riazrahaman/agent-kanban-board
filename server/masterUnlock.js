@@ -491,6 +491,8 @@ export const SUMMARY_TASK_FIELDS = Object.freeze([
   // v3.29.0: when a declared wait ends (timing only). waiting_reason is prose
   // and stays withheld from summary readers like every other free text.
   'waiting_until',
+  // v3.29.0: effective lease window (timing only).
+  'lease_window_ms',
 ]);
 
 /** Metadata keys the card face renders (the estimate chip). */

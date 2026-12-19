@@ -159,8 +159,8 @@ export function clearWait(candidate) {
   return candidate;
 }
 
-/** The persisted wait fields (waiting_by / waiting_since are bookkeeping). */
-export const WAIT_FIELDS = Object.freeze(['waiting_until', 'waiting_reason', 'waiting_by', 'waiting_since']);
+/** The persisted wait fields (waiting_by / waiting_since / waiting_chain_since are bookkeeping). */
+export const WAIT_FIELDS = Object.freeze(['waiting_until', 'waiting_reason', 'waiting_by', 'waiting_since', 'waiting_chain_since']);
 
 /**
  * Epoch ms at which the stall sweep reclaims this card (`last_progress_at` +
@@ -199,9 +199,14 @@ export function withStallFields(task) {
     // unless the wait is still active (a stale stored copy reads as null).
     waiting_until: waitMs === null ? null : isoFromMs(waitMs),
     waiting_reason: waitMs === null ? null : (task.waiting_reason ?? null),
+    // v3.29.0: the EFFECTIVE lease window behind claim_expires_at (the pinned
+    // claim_lease_ms, else the live KANBAN_CLAIM_TTL_MS default), so a client
+    // can place the lease_warning point (80%) without knowing server config.
+    lease_window_ms: task.assigned_agent && task.claim_expires_at ? leaseWindowFor(task) : null,
   };
   delete out.waiting_by;
   delete out.waiting_since;
+  delete out.waiting_chain_since;
   return out;
 }
 
@@ -519,7 +524,10 @@ export function isoFromMs(ms) {
       reason: reason,
       semantic: new Map([[
         compositeKey(candidate.project, candidate.id),
-        { kind: 'reclaimed', actor: 'system', reason, prevTask: task },
+        // v3.29.0: carry the sweep's decision time, so the reclaim event (and
+        // the notifier's "Reclaimed at" / lease classification) uses it rather
+        // than the moment the diff was dispatched.
+        { kind: 'reclaimed', actor: 'system', reason, prevTask: task, ts: nowMs },
       ]]),
     });
     return { task: candidate, status: 200, reclaimed: true, reclaimed_from: fromAgent };

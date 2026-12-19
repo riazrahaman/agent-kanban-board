@@ -936,6 +936,7 @@ export class GitYamlStorage {
       cardData.waiting_reason = task.waiting_reason ?? null;
       cardData.waiting_by = task.waiting_by ?? null;
       cardData.waiting_since = task.waiting_since ?? null;
+      cardData.waiting_chain_since = task.waiting_chain_since ?? null;
     }
     if (task.archived_at) cardData.archived_at = task.archived_at;
     // Deep-review: keep soft-delete/restore provenance (was silently dropped,
