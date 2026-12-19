@@ -196,8 +196,8 @@ const WARNING_FRACTION = 0.8;
 /**
  * After a reconnect: compare the held map from before the gap with the freshly
  * primed one and report what the stream did not deliver while it was down.
- *   - a card whose reclaim_count went up was reclaimed during the gap
- *     -> exit RECLAIMED (both modes);
+ *   - a card whose reclaim_count went up was reclaimed during the gap, even if
+ *     the agent has re-claimed it since -> exit RECLAIMED (both modes);
  *   - a card whose stall (or pinned-lease) warning point fell inside the gap
  *     [gapStartMs, nowMs] -> exit STALL_WARNING / LEASE_WARNING, or under
  *     --keepalive a keepalive action.
@@ -207,8 +207,13 @@ const WARNING_FRACTION = 0.8;
 export function decideGap(prevHeld, nextHeld, { nowMs = Date.now(), gapStartMs = null, keepalive: keepaliveMode = false } = {}) {
   if (prevHeld) {
     for (const [id, before] of prevHeld) {
-      const after = nextHeld.get(id);
-      if (!after && before.reclaimedSeen) return wake(EXIT.RECLAIMED, 'reclaimed', id, `during a stream gap${before.project ? ` project=${before.project}` : ''}`);
+      // A higher reclaim_count is a reclaim, whoever holds the card now: the
+      // agent may already have re-claimed it during the gap (its work on the
+      // old claim may be lost, so it must be told).
+      if (before.reclaimedSeen) {
+        const again = nextHeld.has(id) ? ' (re-claimed by this agent since)' : '';
+        return wake(EXIT.RECLAIMED, 'reclaimed', id, `during a stream gap${again}${before.project ? ` project=${before.project}` : ''}`);
+      }
     }
   }
   if (gapStartMs === null) return { action: 'continue' };
@@ -239,9 +244,9 @@ export function decideGap(prevHeld, nextHeld, { nowMs = Date.now(), gapStartMs =
 }
 
 /**
- * Mark the cards in `prevHeld` that the primed snapshot shows as reclaimed
- * (dropped from the held set with a higher reclaim_count), so decideGap can
- * report them. `tasks` is the full primed list (unfiltered).
+ * Mark the cards in `prevHeld` that the primed snapshot shows as reclaimed (a
+ * higher reclaim_count, whether or not the agent holds the card again), so
+ * decideGap can report them. `tasks` is the full primed list (unfiltered).
  */
 export function markGapReclaims(prevHeld, tasks) {
   if (!prevHeld) return prevHeld;

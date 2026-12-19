@@ -699,7 +699,7 @@ describe('agent-watch --keepalive: review fixes (fake board)', () => {
     try {
       const r = await runWatch(board, KA, { env });
       assert.equal(r.code, EXIT.RECLAIMED, r.out);
-      assert.match(r.out, /^reclaimed k1 reclaimed \(seen on a refused keep-alive; status=READY, no owner\)/m);
+      assert.match(r.out, /^reclaimed k1 reclaimed \(seen on a refused keep-alive; reclaim_count 0 -> 1, status=READY, no owner\)/m);
       assert.deepEqual(board.state.gets, ['k1']);
     } finally { await board.close(); }
   });
@@ -727,6 +727,73 @@ describe('agent-watch --keepalive: review fixes (fake board)', () => {
       const r = await runWatch(board, [...KA, '--until-free'], { env });
       assert.equal(r.code, EXIT.RECLAIMED, r.out);
       assert.match(r.out, /no longer ours .*now held by reviewer-1/);
+    } finally { await board.close(); }
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Review round 2 (Astra): reclaim + same-agent re-claim, all-stopped after a
+// custody change, unique keep-alive sequence numbers.
+// ---------------------------------------------------------------------------
+
+describe('agent-watch: review round 2', () => {
+  const near = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 60000).toISOString(), ...over });
+  const KA = ['--keepalive', '--wait-reason', 'gates'];
+  const env = { KANBAN_TOKEN: 'tok-review-round-2' };
+
+  it('a card reclaimed and re-claimed by the same agent during a gap still exits 12', () => {
+    const before = initialHeld([card({ reclaim_count: 0 })], 'builder-1');
+    const list = [card({ reclaim_count: 1 })]; // ours again, but reclaimed in between
+    markGapReclaims(before, list);
+    for (const keepalive of [false, true]) {
+      const d = decideGap(before, initialHeld(list, 'builder-1'), { nowMs: NOW, gapStartMs: NOW - 1000, keepalive });
+      assert.equal(d.code, EXIT.RECLAIMED, `keepalive=${keepalive}`);
+      assert.match(d.line, /^reclaimed c1 during a stream gap \(re-claimed by this agent since\)/);
+    }
+  });
+
+  it('a 409 whose GET shows the card ours again but with a higher reclaim_count exits 12', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ reclaim_count: 0 })],
+      onLog: () => [409, { error: 'not holder', reason: 'not_lease_holder' }],
+      onGet: () => [200, liveCard({ reclaim_count: 1 })],
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.RECLAIMED, r.out);
+      assert.match(r.out, /reclaim_count 0 -> 1, status=IN_PROGRESS, re-claimed by this agent since/);
+    } finally { await board.close(); }
+  });
+
+  it('card A refused, then card B leaves custody: the watcher exits 14 instead of idling', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ id: 'k1' }), near({ id: 'k2' })],
+      onLog: (e) => (e.id === 'k1'
+        ? [400, { error: 'declared waits are disabled' }]
+        : [200, liveCard({ id: 'k2', stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString() })]),
+      onStream: (res) => setTimeout(() => res.write(`event: task.updated\ndata: ${JSON.stringify({ kind: 'updated', task: liveCard({ id: 'k2', status: 'DONE' }) })}\n\n`), 600),
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.KEEPALIVE_EXPIRED, r.out);
+      assert.match(r.out, /^keepalive k1 stopped:/m);
+      assert.match(r.out, /^keepalive k2 #/m, 'k2 was kept alive first');
+      assert.match(r.out, /^keepalive stopped: every held card refused a wait \(k1: /m);
+    } finally { await board.close(); }
+  });
+
+  it('concurrent keep-alives get distinct sequence numbers', async () => {
+    const pushed = (id) => liveCard({ id, stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString() });
+    const board = await fakeBoard({
+      tasks: [near({ id: 'k1' }), near({ id: 'k2' }), near({ id: 'k3' })],
+      onLog: (e) => [200, pushed(e.id)],
+    });
+    try {
+      const r = await runWatch(board, KA, { env, until: (_out, st) => st.logs.length >= 3 });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      const seqs = board.state.logs.map((l) => Number(l.body.message.match(/keep-alive #(\d+)/)[1]));
+      assert.equal(new Set(seqs).size, seqs.length, `unique: ${seqs.join(',')}`);
     } finally { await board.close(); }
   });
 });

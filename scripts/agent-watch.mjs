@@ -117,7 +117,8 @@ let held = null; // id -> record, set by the first priming `tasks` frame
 let outageSinceMs = startedMs; // not connected yet
 let gapStartMs = null; // last moment the stream was known alive, during a gap
 let lastError = 'no response from the board';
-let keepaliveCount = 0;
+let keepaliveSeq = 0; // allocated per attempt, before dispatch (unique #n)
+let keepaliveCount = 0; // successful keep-alive writes
 const inflight = new Set();
 const lastKeepaliveMs = new Map();
 
@@ -208,9 +209,19 @@ const stopped = new Map(); // id -> why keep-alive stopped for it
 function stopCard(id, why) {
   stopped.set(id, why);
   say(`keepalive ${id} stopped: ${why}; no further writes for this card`);
-  // Nothing left that the helper can keep: wake the agent rather than sit
-  // silently until the reaper takes the cards.
-  if (held && held.size > 0 && [...held.keys()].every((k) => stopped.has(k))) {
+  heldChanged();
+}
+
+/**
+ * Run after EVERY change to the held set (a stream frame, a re-prime, a drop,
+ * a stop): forget stopped entries for cards that left custody, and when every
+ * card still held is stopped, wake the agent (exit 14) rather than sit idle
+ * until the reaper takes them.
+ */
+function heldChanged() {
+  if (finished || !opts.keepalive || !held) return;
+  for (const id of [...stopped.keys()]) if (!held.has(id)) stopped.delete(id);
+  if (held.size > 0 && [...held.keys()].every((k) => stopped.has(k))) {
     finish(EXIT.KEEPALIVE_EXPIRED, `keepalive stopped: every held card refused a wait (${[...stopped.entries()].map(([k, v]) => `${k}: ${v}`).join('; ')}); writes stopped`);
   }
 }
@@ -219,7 +230,8 @@ function dropCard(id, why) {
   held?.delete(id);
   stopped.delete(id);
   say(`keepalive ${id} dropped: ${why}`);
-  if (opts.untilFree && held && held.size === 0) finish(EXIT.STOPPED, 'free: no cards held');
+  if (opts.untilFree && held && held.size === 0) return finish(EXIT.STOPPED, 'free: no cards held');
+  heldChanged();
 }
 
 async function readJson(res) {
@@ -253,10 +265,17 @@ async function reconcile(id, project) {
   const rec = held?.get(id);
   const before = rec?.reclaim_count ?? 0;
   const count = Number.isInteger(task?.reclaim_count) ? task.reclaim_count : before;
+  // A higher reclaim_count is a reclaim even if this agent holds the card
+  // again (re-claimed since): the old claim, and possibly its work, is gone.
+  if (count > before) {
+    held?.delete(id);
+    const again = isHeldBy(task, opts.agentId) ? ', re-claimed by this agent since' : (task?.assigned_agent ? `, now held by ${task.assigned_agent}` : ', no owner');
+    return finish(EXIT.RECLAIMED, `reclaimed ${id} reclaimed (seen on a refused keep-alive; reclaim_count ${before} -> ${count}, status=${task?.status ?? '?'}${again})${task?.project ? ` project=${task.project}` : ''}`);
+  }
   if (!isHeldBy(task, opts.agentId)) {
     held?.delete(id);
     const owner = task?.assigned_agent ? `now held by ${task.assigned_agent}` : 'no owner';
-    const how = count > before || String(task?.status).toUpperCase() === 'READY' ? 'reclaimed' : 'no longer ours';
+    const how = String(task?.status).toUpperCase() === 'READY' ? 'reclaimed' : 'no longer ours';
     return finish(EXIT.RECLAIMED, `reclaimed ${id} ${how} (seen on a refused keep-alive; status=${task?.status ?? '?'}, ${owner})${task?.project ? ` project=${task.project}` : ''}`);
   }
   const expiresMs = Date.parse(task.claim_expires_at);
@@ -281,7 +300,8 @@ async function keepAlive(id, why) {
   if (forMs < 1000) return; // about to expire: never send a wait-less log
   inflight.add(id);
   lastKeepaliveMs.set(id, Date.now());
-  const n = keepaliveCount + 1;
+  keepaliveSeq += 1;
+  const n = keepaliveSeq;
   const body = {
     agent_id: opts.agentId,
     message: keepaliveMessage(opts.waitReason, n, why),
@@ -314,7 +334,7 @@ async function keepAlive(id, why) {
       lastKeepaliveMs.delete(id);
       return;
     }
-    keepaliveCount = n;
+    keepaliveCount += 1;
     const task = await readJson(res);
     if (task && held?.has(id)) {
       const rec = held.get(id);
@@ -410,6 +430,8 @@ async function connectOnce() {
           say(`${reconnect ? 'reconnected' : 'watching'} project=${opts.project} agent=${opts.agentId}${opts.keepalive ? ' mode=keepalive' : ''} holding=${held.size ? [...held.keys()].join(',') : 'none'}`);
           onDecision(decideGap(prev, next, { nowMs: Date.now(), gapStartMs: gapFrom, keepalive: opts.keepalive }));
           if (finished) return;
+          heldChanged();
+          if (finished) return;
           tick();
           continue;
         }
@@ -417,6 +439,8 @@ async function connectOnce() {
         let data;
         try { data = JSON.parse(frame.data); } catch { continue; }
         onDecision(decideFrame({ event: frame.event, data }, held, { agentId: opts.agentId, nowMs: Date.now(), untilFree: opts.untilFree, keepalive: opts.keepalive }));
+        if (finished) return;
+        heldChanged();
         if (finished) return;
       }
     }
