@@ -683,21 +683,31 @@ All mutations broadcast instantaneously to the open browser dashboard over SSE.
 
 **`lease_warning` event.** The lease-expiry twin of `stall_warning`. When a held card (owned and leased, in any active stage except `READY_TO_SHIP`: the cards a `lease_expired` reclaim covers) reaches 80% of its lease window (`claim_lease_ms`, else `KANBAN_CLAIM_TTL_MS`) without a renewal, the reaper sweep emits ONE `lease_warning` for that card per lease window, on the same channels: SSE `event: task.lease_warning` (same payload shape, `reason:"lease_warning"`), the Telegram notifier (a "Lease expiring" message naming the holder and the expiry; in the default `KANBAN_NOTIFY_EVENTS`), outbound webhooks and the audit stream. It is a signal, not a write, and not progress: `version`, `updated` and `last_progress_at` do not change. A renewal (heartbeat, claim, or any write by the holder) re-arms it for the new window. A log posted under a different agent id counts as progress for the stall clock but does not renew the holder's lease, so it neither moves the expiry nor re-arms the warning. A card first seen at or past its expiry is reclaimed instead. Dedupe is in memory, like `stall_warning`'s.
 
-**Watch helper: `scripts/agent-watch.mjs`.** Agents only read the board when they take a turn, so a warning nobody reads does not save the card. The helper is a zero-dependency Node script that follows one project's SSE stream (minting a single-use stream ticket from the token exactly as the browser does, so it works under `KANBAN_READ_AUTH=token`) and EXITS, printing one line, the first time a card held by the given agent id is warned or reclaimed, or the stream fails. Run it in a terminal that wakes the agent when the process exits (for example an AgentGrid `spawn_terminal` with `notifyOnExit`):
+**Watch helper: `scripts/agent-watch.mjs`.** Agents only read the board when they take a turn, so a warning nobody reads does not save the card. The helper is a zero-dependency Node script that follows one project's SSE stream (minting a single-use stream ticket from the token exactly as the browser does, so it works under `KANBAN_READ_AUTH=token`). It has two modes:
+
+- **Wake (default).** It EXITS, printing one line, the first time a card held by the given agent id is warned or reclaimed. Run it in a terminal that wakes the agent when the process exits (for example an AgentGrid `spawn_terminal` with `notifyOnExit`). A host wake is best-effort: use it to act on a result, never as the only thing keeping a card.
+- **Keep-alive (`--keepalive`, since v3.29.0).** It keeps the cards itself. When a held card comes within `--stall-margin` minutes of its `stall_deadline_at` (or within `--lease-margin` of its lease), or a `stall_warning` / `lease_warning` arrives, including one missed while the stream was down (checked against the local deadlines), it posts a holder log `waiting: <--wait-reason> (agent-watch keep-alive #n)` to `POST /tasks/:id/logs` as the holder agent id, with a declared wait (`wait: { reason, for_ms }`, bounded by what is left of `--max-wait`). That moves the stall clock and renews the lease by the normal holder-write rule. After `--max-wait` minutes (default 120) it stops writing and exits `14`, so a wedged agent is still reaped. A reclaim still exits `12`. It needs `KANBAN_TOKEN`.
 
 ```bash
 KANBAN_URL=https://agent-kanban.riazrahaman.com/api KANBAN_TOKEN=<token> \
   node scripts/agent-watch.mjs --project kanbann --agent builder-1 --lease-margin 2
+
+KANBAN_URL=https://agent-kanban.riazrahaman.com/api KANBAN_TOKEN=<token> \
+  node scripts/agent-watch.mjs --project kanbann --agent builder-1 \
+    --keepalive --wait-reason "CI on main" --max-wait 90
 ```
+
+**Reconnect (both modes, since v3.29.0).** A connect failure, a closed stream (a board redeploy restarts the server and closes every stream) or a silent one (no data or ping for 65 s) no longer ends the watch: the helper retries with jittered backoff from 1 s up to 30 s, mints a fresh stream ticket each time and re-primes its held map with `?prime=1`. On the re-prime it reports what the gap hid: a card whose `reclaim_count` went up exits `12`; a stall (or pinned-lease) warning point that fell inside the gap exits `10` / `11`, or under `--keepalive` triggers a keep-alive. It gives up with `13` only on 401/403, when it has never connected for 2 minutes, or when an outage lasts until within max(`--lease-margin`, 1 min) of the nearest held stall or lease deadline. With no held cards it retries indefinitely.
 
 | Exit | Line | When |
 |---|---|---|
-| `10` | `stall_warning <id> ...` | a held card reached 80% of its stall window |
-| `11` | `lease_warning <id> ...` | a held card reached 80% of its lease, or came within `--lease-margin` minutes of expiry (checked locally, so it also works against a server without `lease_warning`) |
-| `12` | `reclaimed <id> reason=...` | the reaper took a held card back to `READY` |
-| `13` | `stream lost: ...` | cannot connect, auth refused, the server closed the stream, or no ping for 65 s |
+| `10` | `stall_warning <id> ...` | a held card reached 80% of its stall window (default mode) |
+| `11` | `lease_warning <id> ...` | a held card reached 80% of its lease, or came within `--lease-margin` minutes of expiry (checked locally, so it also works against a server without `lease_warning`; default mode) |
+| `12` | `reclaimed <id> reason=...` | the reaper took a held card back to `READY` (both modes, including a reclaim seen only on re-prime) |
+| `13` | `stream lost: ...` | auth refused (401/403, on the stream, the ticket mint or a keep-alive write), never connected within 2 minutes, or an outage that reached a held deadline |
+| `14` | `keepalive expired: ...` | `--keepalive` only: `--max-wait` elapsed; keep-alive writes stopped |
 | `0` | `stopped (SIGTERM)` / `free: no cards held` | told to stop, or `--until-free` and the agent holds no cards |
-| `64` | usage error on stderr | missing project/agent, bad flag, or `--token` on the command line |
+| `64` | usage error on stderr | missing project/agent, bad flag, `--token` on the command line, `--keepalive` without `--wait-reason` or `KANBAN_TOKEN`, or a keep-alive flag without `--keepalive` |
 
 | Setting | Flag | Env | Default |
 |---|---|---|---|
@@ -706,10 +716,14 @@ KANBAN_URL=https://agent-kanban.riazrahaman.com/api KANBAN_TOKEN=<token> \
 | Holder agent id | `--agent` | `KANBAN_AGENT_ID` | *(required)* |
 | Local lease margin (minutes, `0` = off) | `--lease-margin` | `KANBAN_WATCH_LEASE_MARGIN_MIN` | `2` |
 | Exit 0 once nothing is held | `--until-free` | | off |
-| Token | *(none, by design)* | `KANBAN_TOKEN` | *(anonymous; fine when reads are open)* |
+| Keep held cards alive instead of waking | `--keepalive` | | off |
+| What the agent waits for (required with `--keepalive`, max 200 chars) | `--wait-reason` | | |
+| Stop keep-alive writes and exit 14 after (minutes) | `--max-wait` | | `120` |
+| Keep alive this long before the stall deadline (minutes) | `--stall-margin` | | `8` |
+| Token | *(none, by design)* | `KANBAN_TOKEN` | *(anonymous; fine when reads are open; required for `--keepalive`)* |
 | Role / harness headers | | `KANBAN_AGENT_ROLE` / `KANBAN_AGENT_HARNESS` | `builder` / *(unset)* |
 
-"Held" means owned by that agent id in `PLANNING`, `IN_PROGRESS`, `IN_REVIEW` or `VALIDATION`, exactly the statuses the reaper can warn about or reclaim; a `READY_TO_SHIP` card keeps its owner and lease but is never reaped, so the helper ignores it and it does not block `--until-free`. Connecting is bounded by the same 65 s watchdog, so a board or proxy that stalls before answering also exits `13`. The token is never accepted as an argument and is scrubbed from anything the script prints. These variables are read by the script on the agent's machine, not by the server, so they are not in `docs/CONFIGURATION.md`. The decision logic (holder filtering, which events trigger, the margin) is the pure module `scripts/agent-watch-core.mjs`, tested by `server/test/kanban.agentwatch.test.js`.
+"Held" means owned by that agent id in `PLANNING`, `IN_PROGRESS`, `IN_REVIEW` or `VALIDATION`, exactly the statuses the reaper can warn about or reclaim; a `READY_TO_SHIP` card keeps its owner and lease but is never reaped, so the helper ignores it and it does not block `--until-free`. Each connection attempt is bounded by the same 65 s watchdog, so a board or proxy that stalls before answering counts as an outage and is retried. A keep-alive write answered `404` or `409` (`not_lease_holder`) drops that card from the watch; any other failure is retried on the next tick (at most one write per card per 15 s). Against a server with declared waits disabled (`KANBAN_MAX_WAIT_MS=0`, a `400`) it falls back to a plain holder log. The token is never accepted as an argument and is scrubbed from anything the script prints. These variables are read by the script on the agent's machine, not by the server, so they are not in `docs/CONFIGURATION.md`. The decision logic (holder filtering, which events trigger, the margins, keep-alive, gap and outage decisions, backoff) is the pure module `scripts/agent-watch-core.mjs`, tested by `server/test/kanban.agentwatch.test.js`.
 
 ---
 

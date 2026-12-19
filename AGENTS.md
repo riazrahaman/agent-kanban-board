@@ -124,7 +124,12 @@ credential may also bind `agent_id`, and that bound identity wins over
   holder's lease) does not. `scripts/agent-watch.mjs` (pure decisions in
   `scripts/agent-watch-core.mjs`, tested by `kanban.agentwatch.test.js`)
   follows the SSE stream and exits non-zero on either warning or a reclaim of
-  a card one agent holds, so a terminal with exit notification wakes it.
+  a card one agent holds, so a terminal with exit notification wakes it; with
+  `--keepalive` (v3.29.0) it instead posts the holder's own
+  `waiting: <reason>` log with a declared wait before the deadline, bounded by
+  `--max-wait` (exit 14). Since v3.29.0 it reconnects (jittered backoff,
+  fresh ticket, re-prime) instead of exiting on stream loss, so a board
+  redeploy no longer kills every watcher.
   Lifecycle (v3+, 8 states, `state-machine.js`):
   `BACKLOG -> READY -> PLANNING -> IN_PROGRESS -> IN_REVIEW -> VALIDATION ->
   READY_TO_SHIP -> DONE` plus `BLOCKED`; only `READY` cards can be claimed, and
