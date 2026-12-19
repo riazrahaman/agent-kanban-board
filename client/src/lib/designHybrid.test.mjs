@@ -222,6 +222,7 @@ test('HIGH priority uses the --prio accent, never the danger (fail/down) token',
   for (const [level, cls] of Object.entries(badge)) assert.doesNotMatch(cls, DANGER, `${level} priority must not use the danger token`)
   // HIGH is the only warm priority: medium no longer borrows the review amber.
   assert.doesNotMatch(badge.medium, /warn|prio/)
+  assert.equal(badge.medium, 'bg-muted-bg text-ink border-line', 'medium is the plain neutral chip')
   const edge = priority.match(/PRIORITY_HIGH_EDGE = '([^']+)'/)[1]
   assert.match(edge, /\bborder-r-prio\b/)
   assert.doesNotMatch(edge, DANGER)
@@ -293,7 +294,8 @@ test('stage icons: only BLOCKED and DONE get one, decorative and aria-hidden', (
     if (/StageIcon\.tsx$|StatusBadge\.tsx$|Column\.tsx$/.test(file)) continue
     assert.doesNotMatch(read(file), /<StageIcon\b/, `${file} must not add stage icons elsewhere`)
   }
-  for (const other of ['BACKLOG', 'READY\'', 'PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION', 'READY_TO_SHIP']) {
-    assert.ok(!icon.includes(other), `${other} gets no icon`)
+  // Whole-word match: \bREADY\b does not hit READY_TO_SHIP and vice versa.
+  for (const other of ['BACKLOG', 'READY', 'PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION', 'READY_TO_SHIP']) {
+    assert.doesNotMatch(icon, new RegExp(`\\b${other}\\b`), `${other} gets no icon`)
   }
 })
