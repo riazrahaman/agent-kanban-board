@@ -1009,3 +1009,143 @@ describe('agent-watch: claim_id generations and reconnect invalidation', () => {
     } finally { await board.close(); }
   });
 });
+
+// ---------------------------------------------------------------------------
+// v3.29.1 review round 2 (Codex):
+//   1. stopped set is keyed by (id, claim generation) so a same-agent /assign
+//      (or new claim on re-prime) clears the stop and resumes keep-alives,
+//      while exit 14 still triggers when every held card's current claim stops.
+//   2. watcher sends expected_claim_id when known and treats 409
+//      claim_id_mismatch as a stale-claim signal (reconcile, never stop new).
+// ---------------------------------------------------------------------------
+
+describe('agent-watch: stopped-per-generation and expected_claim_id', () => {
+  const near = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 60000).toISOString(), ...over });
+  const far = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString(), ...over });
+  const KA = ['--keepalive', '--wait-reason', 'gates'];
+  const env = { KANBAN_TOKEN: 'tok-round-2-codex' };
+  const sse = (kind, task) => `event: task.${kind}\ndata: ${JSON.stringify({ kind, task })}\n\n`;
+  const soon = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 3 * 60000).toISOString(), ...over });
+  const until = (pred, everyMs = 20, capMs = 5000) => new Promise((resolve) => {
+    const start = Date.now();
+    const t = setInterval(() => { if (pred() || Date.now() - start > capMs) { clearInterval(t); resolve(); } }, everyMs);
+  });
+
+  it('two-card: card A exhausts while B is held; same-agent assign gives A a new claim_id -> A gets keep-alives again; exit 14 when all remaining claims stop', async () => {
+    let assignedA2 = false;
+    let k1A2Succeeded = false;
+    const board = await fakeBoard({
+      tasks: [near({ id: 'k1', claim_id: 'A1' }), near({ id: 'k2', claim_id: 'B1' })],
+      onStream: (res, _n, st) => { st.res = res; },
+      onLog: (entry, st) => {
+        if (entry.id === 'k2') {
+          return [200, far({ id: 'k2', claim_id: 'B1' })];
+        }
+        // k1: A1 exhausts; A2 succeeds once, then exhausts while k2 leaves custody.
+        if (entry.body.expected_claim_id === 'A1') {
+          if (!assignedA2) {
+            assignedA2 = true;
+            setTimeout(() => st.res.write(sse('claimed', near({ id: 'k1', claim_id: 'A2' }))), 80);
+          }
+          return [409, { error: 'Wait budget exhausted', reason: 'wait_budget_exhausted' }];
+        }
+        if (entry.body.expected_claim_id === 'A2') {
+          if (!k1A2Succeeded) {
+            k1A2Succeeded = true;
+            return [200, near({ id: 'k1', claim_id: 'A2' })];
+          }
+          // Now A2 also exhausts and k2 finishes -> only k1 remains held and its current claim is stopped -> exit 14.
+          setTimeout(() => st.res.write(sse('updated', liveCard({ id: 'k2', status: 'DONE' }))), 40);
+          return [409, { error: 'Wait budget exhausted', reason: 'wait_budget_exhausted' }];
+        }
+        return [500, { error: `unexpected expected_claim_id: ${entry.body.expected_claim_id}` }];
+      },
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.KEEPALIVE_EXPIRED, r.out);
+      assert.ok(k1A2Succeeded, 'k1 received keep-alive again after same-agent assign');
+      const k1Claims = board.state.logs.filter((l) => l.id === 'k1').map((l) => l.body.expected_claim_id);
+      assert.deepEqual(k1Claims, ['A1', 'A2', 'A2']);
+      assert.match(r.out, /^keepalive k1 stopped: wait budget exhausted/m);
+      assert.match(r.out, /^keepalive stopped: every held card refused a wait \(k1: /m);
+    } finally { await board.close(); }
+  });
+
+  it('two-card reconnect re-prime: stopped card A with a new claim_id after gap gets keep-alives again; B keeps its stop if unchanged', async () => {
+    let reconnected = false;
+    const board = await fakeBoard({
+      tasks: (n) => (n === 1
+        ? [soon({ id: 'k1', claim_id: 'A1' }), soon({ id: 'k2', claim_id: 'B1' })]
+        : [soon({ id: 'k1', claim_id: 'A2' }), far({ id: 'k2', claim_id: 'B1' })]),
+      onStream: (res, n, st) => { st.res = res; },
+      onLog: (entry, st) => {
+        if (entry.id === 'k1' && entry.body.expected_claim_id === 'A1') {
+          return [409, { error: 'Wait budget exhausted', reason: 'wait_budget_exhausted' }];
+        }
+        if (entry.id === 'k2' && !reconnected) {
+          reconnected = true;
+          // Drop stream after k1 stopped on A1; on reconnect k1 has A2.
+          setTimeout(() => st.res.end(), 60);
+          return [200, far({ id: 'k2', claim_id: 'B1' })];
+        }
+        if (entry.id === 'k1' && entry.body.expected_claim_id === 'A2') {
+          return [200, far({ id: 'k1', claim_id: 'A2' })];
+        }
+        return [200, far({ id: entry.id, claim_id: entry.body.expected_claim_id })];
+      },
+    });
+    try {
+      const r = await runWatch(board, KA, {
+        env,
+        until: (_out, st) => st.logs.some((l) => l.id === 'k1' && l.body.expected_claim_id === 'A2'),
+      });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.match(r.out, /^reconnected /m);
+      assert.ok(board.state.logs.some((l) => l.id === 'k1' && l.body.expected_claim_id === 'A2'));
+    } finally { await board.close(); }
+  });
+
+  it('sends expected_claim_id when known and omits it when claim_id is absent', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ id: 'k1', claim_id: 'cid-known' }), near({ id: 'k2', claim_id: null })],
+      onLog: (e) => [200, far({ id: e.id, claim_id: e.id === 'k1' ? 'cid-known' : null })],
+    });
+    try {
+      const r = await runWatch(board, KA, { env, until: (_out, st) => st.logs.length >= 2 });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      const l1 = board.state.logs.find((l) => l.id === 'k1');
+      const l2 = board.state.logs.find((l) => l.id === 'k2');
+      assert.equal(l1.body.expected_claim_id, 'cid-known');
+      assert.equal('expected_claim_id' in l2.body, false, 'omitted when server has no claim_id');
+    } finally { await board.close(); }
+  });
+
+  it('409 claim_id_mismatch reconciles without stopping the new claim and sends the new expected_claim_id once SSE updates', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ claim_id: 'A' })],
+      onStream: (res, _n, st) => { st.res = res; },
+      onLog: (entry, st) => {
+        if (entry.body.expected_claim_id === 'A') {
+          return [409, { error: 'Claim mismatch', reason: 'claim_id_mismatch' }];
+        }
+        return [200, far({ claim_id: 'B' })];
+      },
+      onGet: (_id, st) => {
+        // First reconcile returns newer claim B; shortly after, SSE delivers claimed B.
+        setTimeout(() => st.res.write(sse('claimed', near({ claim_id: 'B' }))), 80);
+        return [200, far({ claim_id: 'B' })];
+      },
+    });
+    try {
+      const r = await runWatch(board, KA, {
+        env,
+        until: (_out, st) => st.logs.some((l) => l.body.expected_claim_id === 'B'),
+      });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.match(r.out, /a newer claim of ours is in place/);
+      assert.doesNotMatch(r.out, /k1 stopped/);
+      assert.ok(board.state.logs.some((l) => l.body.expected_claim_id === 'B'));
+    } finally { await board.close(); }
+  });
+});

@@ -2216,6 +2216,8 @@ export async function getTaskLogs(id, project, { offset = 0, limit = 50, include
 /**
  * Appends log to task. `options.expected_version` (or the `If-Match` header
  * the route injects) adds a §2.6 CAS guard and bumps version on the write.
+ * `options.expected_claim_id` (v3.29.1) pins the log to the current claim_id
+ * (409 `claim_id_mismatch` if different).
  */
 /**
  * v3.29.0: validate an optional holder-declared wait `{ reason, for_ms }` from
@@ -2242,7 +2244,7 @@ export function parseWaitDeclaration(raw) {
   return { wait: { reason: reason.trim(), for_ms: Math.min(forMs, maxMs), clamped: forMs > maxMs } };
 }
 
-export async function appendLog(id, agentId, message, project, { expected_version: expectedVersion, caller = null, wait: rawWait } = {}) {
+export async function appendLog(id, agentId, message, project, { expected_version: expectedVersion, expected_claim_id: expectedClaimId, caller = null, wait: rawWait } = {}) {
   return withMutationLock(async () => {
     const task = getTask(id, project);
     if (!task) return { error: 'Task not found', status: 404 };
@@ -2267,6 +2269,19 @@ export async function appendLog(id, agentId, message, project, { expected_versio
     const parsedWait = parseWaitDeclaration(rawWait);
     if (parsedWait.error) return { error: parsedWait.error, status: parsedWait.status };
     const wait = parsedWait.wait;
+    // v3.29.1: optional claim-generation CAS guard. If present and different
+    // from the task's current claim_id, reject 409 claim_id_mismatch with
+    // nothing written. Absent (undefined/null) leaves behaviour unchanged.
+    if (expectedClaimId !== undefined && expectedClaimId !== null) {
+      const currentClaimId = task.claim_id ?? null;
+      if (typeof expectedClaimId !== 'string' || expectedClaimId !== currentClaimId) {
+        return {
+          error: 'Claim mismatch: task holds a different claim_id',
+          status: 409,
+          reason: 'claim_id_mismatch',
+        };
+      }
+    }
     // v3.29.0: the holder is judged under the mutation lock against the clock,
     // not just by name: a lease that has already expired (but not yet been
     // swept) does not make its former holder the holder. Neither a wait nor a
