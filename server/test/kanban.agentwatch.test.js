@@ -1072,37 +1072,99 @@ describe('agent-watch: stopped-per-generation and expected_claim_id', () => {
     } finally { await board.close(); }
   });
 
-  it('two-card reconnect re-prime: stopped card A with a new claim_id after gap gets keep-alives again; B keeps its stop if unchanged', async () => {
-    let reconnected = false;
+  it('three-card reconnect re-prime: stopped card B keeps its stop when claim_id is unchanged while A and C keep getting keep-alives', async () => {
+    let dropped = false;
     const board = await fakeBoard({
-      tasks: (n) => (n === 1
-        ? [soon({ id: 'k1', claim_id: 'A1' }), soon({ id: 'k2', claim_id: 'B1' })]
-        : [soon({ id: 'k1', claim_id: 'A2' }), far({ id: 'k2', claim_id: 'B1' })]),
-      onStream: (res, n, st) => { st.res = res; },
-      onLog: (entry, st) => {
-        if (entry.id === 'k1' && entry.body.expected_claim_id === 'A1') {
+      tasks: () => [
+        soon({ id: 'A', claim_id: 'A1' }),
+        soon({ id: 'B', claim_id: 'B1' }),
+        soon({ id: 'C', claim_id: 'C1' }),
+      ],
+      onStream: (res, n, st) => {
+        st.res = res;
+        if (n === 2) st.reconnectedAt = st.logs.length;
+      },
+      onLog: (entry) => {
+        if (entry.id === 'B') {
           return [409, { error: 'Wait budget exhausted', reason: 'wait_budget_exhausted' }];
         }
-        if (entry.id === 'k2' && !reconnected) {
-          reconnected = true;
-          // Drop stream after k1 stopped on A1; on reconnect k1 has A2.
-          setTimeout(() => st.res.end(), 60);
-          return [200, far({ id: 'k2', claim_id: 'B1' })];
-        }
-        if (entry.id === 'k1' && entry.body.expected_claim_id === 'A2') {
-          return [200, far({ id: 'k1', claim_id: 'A2' })];
-        }
-        return [200, far({ id: entry.id, claim_id: entry.body.expected_claim_id })];
+        return [200, soon({ id: entry.id, claim_id: entry.body.expected_claim_id })];
       },
     });
     try {
       const r = await runWatch(board, KA, {
         env,
-        until: (_out, st) => st.logs.some((l) => l.id === 'k1' && l.body.expected_claim_id === 'A2'),
+        until: (out, st) => {
+          if (!dropped && /^keepalive B stopped:/m.test(out)) {
+            dropped = true;
+            st.res.end();
+          }
+          if (st.reconnectedAt === undefined) return false;
+          const after = st.logs.slice(st.reconnectedAt);
+          return after.filter((l) => l.id === 'A').length >= 2 && after.filter((l) => l.id === 'C').length >= 2;
+        },
       });
       assert.equal(r.code, EXIT.STOPPED, r.out);
-      assert.match(r.out, /^reconnected /m);
-      assert.ok(board.state.logs.some((l) => l.id === 'k1' && l.body.expected_claim_id === 'A2'));
+      assert.match(r.out, /^keepalive B stopped: wait budget exhausted/m);
+      assert.match(r.out, /^reconnected project=kanbann agent=builder-1 mode=keepalive holding=A,B,C$/m);
+      assert.doesNotMatch(r.out, /every held card refused a wait/);
+      assert.equal(board.state.streams, 2);
+      const after = board.state.logs.slice(board.state.reconnectedAt);
+      assert.deepEqual(
+        board.state.logs.filter((l) => l.id === 'B').map((l) => l.body.expected_claim_id),
+        ['B1'],
+        'B was only written once before its budget exhausted',
+      );
+      assert.equal(after.filter((l) => l.id === 'B').length, 0, 'no further keep-alive writes for B after reconnect');
+      assert.ok(after.filter((l) => l.id === 'A').length >= 2, 'A still gets keep-alives after reconnect');
+      assert.ok(after.filter((l) => l.id === 'C').length >= 2, 'C still gets keep-alives after reconnect');
+    } finally { await board.close(); }
+  });
+
+  it('three-card reconnect re-prime: if stopped card B gets a new claim_id (same-agent reassign), the stop is cleared and B gets keep-alives again', async () => {
+    let dropped = false;
+    const board = await fakeBoard({
+      tasks: (n) => [
+        soon({ id: 'A', claim_id: 'A1' }),
+        soon({ id: 'B', claim_id: n === 1 ? 'B1' : 'B2' }),
+        soon({ id: 'C', claim_id: 'C1' }),
+      ],
+      onStream: (res, n, st) => {
+        st.res = res;
+        if (n === 2) st.reconnectedAt = st.logs.length;
+      },
+      onLog: (entry) => {
+        if (entry.id === 'B' && entry.body.expected_claim_id === 'B1') {
+          return [409, { error: 'Wait budget exhausted', reason: 'wait_budget_exhausted' }];
+        }
+        return [200, soon({ id: entry.id, claim_id: entry.body.expected_claim_id })];
+      },
+    });
+    try {
+      const r = await runWatch(board, KA, {
+        env,
+        until: (out, st) => {
+          if (!dropped && /^keepalive B stopped:/m.test(out)) {
+            dropped = true;
+            st.res.end();
+          }
+          if (st.reconnectedAt === undefined) return false;
+          const after = st.logs.slice(st.reconnectedAt);
+          return after.some((l) => l.id === 'B' && l.body.expected_claim_id === 'B2')
+            && after.some((l) => l.id === 'A')
+            && after.some((l) => l.id === 'C');
+        },
+      });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.match(r.out, /^keepalive B stopped: wait budget exhausted/m);
+      assert.match(r.out, /^reconnected project=kanbann agent=builder-1 mode=keepalive holding=A,B,C$/m);
+      assert.doesNotMatch(r.out, /every held card refused a wait/);
+      assert.equal(board.state.streams, 2);
+      const after = board.state.logs.slice(board.state.reconnectedAt);
+      assert.ok(after.some((l) => l.id === 'B' && l.body.expected_claim_id === 'B2'), 'B gets keep-alives again under B2');
+      assert.equal(board.state.logs.filter((l) => l.id === 'B')[0].body.expected_claim_id, 'B1');
+      assert.ok(after.some((l) => l.id === 'A'), 'A keeps getting keep-alives');
+      assert.ok(after.some((l) => l.id === 'C'), 'C keeps getting keep-alives');
     } finally { await board.close(); }
   });
 
