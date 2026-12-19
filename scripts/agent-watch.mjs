@@ -11,17 +11,21 @@
 //   reclaimed <id> ...       exit 12  (the reaper took it back to READY)
 //   stream lost ...          exit 13  (401/403; never connected; or an outage
 //                                      that reached a held deadline)
-//   keepalive expired ...    exit 14  (--keepalive only: --max-wait elapsed)
+//   keepalive expired ...    exit 14  (--keepalive only: --max-wait elapsed, or
+//                                      every held card refused its wait)
 //
 // --keepalive mode KEEPS the cards instead of waking: when a held card comes
 // within --stall-margin of its stall deadline (or --lease-margin of its lease),
 // or a stall_warning / lease_warning arrives - including one missed while the
 // stream was down - it posts a holder log "waiting: <--wait-reason>" as the
-// holder agent id, declaring a bounded wait (POST /tasks/:id/logs `wait`,
-// v3.29.0+ servers; older servers just take the log). That moves the stall
-// clock and renews the lease by the normal holder-write rule. After --max-wait
-// it stops writing and exits 14, so a wedged agent is still reaped. A reclaim
-// still exits 12.
+// holder agent id, declaring a bounded wait (POST /tasks/:id/logs `wait`;
+// v3.29.0+ servers bound consecutive waits to KANBAN_MAX_WAIT_MS in total,
+// older servers ignore the field and take the log). It never posts a plain
+// log. A refused wait (400, or 409 wait_budget_exhausted) stops keep-alive for
+// that card; a 409 not_lease_holder is reconciled by reading the card (gone
+// to someone else or reclaimed -> exit 12, lease expired -> exit 11). After
+// --max-wait, or once every held card is stopped, it exits 14, so a wedged
+// agent is still reaped. A reclaim still exits 12.
 //
 // Since v3.29.0 the stream is RECONNECTED instead of ending the watch: on a
 // connect failure, a closed stream (a board redeploy) or a silent one, it
@@ -69,6 +73,7 @@ import {
   decideTick,
   fmtLeft,
   initialHeld,
+  isHeldBy,
   keepaliveMessage,
   markGapReclaims,
   parseArgs,
@@ -113,7 +118,6 @@ let outageSinceMs = startedMs; // not connected yet
 let gapStartMs = null; // last moment the stream was known alive, during a gap
 let lastError = 'no response from the board';
 let keepaliveCount = 0;
-let serverTakesWait = true;
 const inflight = new Set();
 const lastKeepaliveMs = new Map();
 
@@ -142,7 +146,9 @@ function finish(code, line) {
 function onDecision(d) {
   if (!d || finished) return;
   if (d.action === 'exit') finish(d.code, d.line);
-  else if (d.action === 'keepalive') void keepAlive(d.id, d.why);
+  else if (d.action === 'keepalive') {
+    for (const t of d.targets || [d]) void keepAlive(t.id, t.why);
+  }
 }
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
@@ -191,48 +197,117 @@ function armPing(what = 'no data or ping') {
 
 // ---------------------------------------------------------------------------
 // Keep-alive writes (--keepalive). One in flight per card, at most one per
-// card per tick interval; the response's deadlines replace the local record.
+// card per throttle interval; the response's deadlines replace the local
+// record. Every write is a DECLARED WAIT: the helper never posts a plain log
+// (that would count as genuine progress and reset the server's wait budget).
+// A card whose wait is refused (400, or 409 wait_budget_exhausted) is stopped:
+// no more writes for it. A 409 not_lease_holder is reconciled against the card.
 // ---------------------------------------------------------------------------
+const stopped = new Map(); // id -> why keep-alive stopped for it
+
+function stopCard(id, why) {
+  stopped.set(id, why);
+  say(`keepalive ${id} stopped: ${why}; no further writes for this card`);
+  // Nothing left that the helper can keep: wake the agent rather than sit
+  // silently until the reaper takes the cards.
+  if (held && held.size > 0 && [...held.keys()].every((k) => stopped.has(k))) {
+    finish(EXIT.KEEPALIVE_EXPIRED, `keepalive stopped: every held card refused a wait (${[...stopped.entries()].map(([k, v]) => `${k}: ${v}`).join('; ')}); writes stopped`);
+  }
+}
+
+function dropCard(id, why) {
+  held?.delete(id);
+  stopped.delete(id);
+  say(`keepalive ${id} dropped: ${why}`);
+  if (opts.untilFree && held && held.size === 0) finish(EXIT.STOPPED, 'free: no cards held');
+}
+
+async function readJson(res) {
+  try { return await res.json(); } catch { return null; }
+}
+
+// A 409 on a keep-alive can arrive before the reclaim frame (or during a
+// stream gap). Read the card and decide instead of guessing.
+async function reconcile(id, project) {
+  let res;
+  try {
+    res = await fetch(`${opts.url}/tasks/${encodeURIComponent(id)}?project=${encodeURIComponent(project)}`, {
+      headers: { ...baseHeaders(), Authorization: `Bearer ${token}` },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(POST_TIMEOUT_MS)]),
+    });
+  } catch (err) {
+    if (finished) return;
+    say(`keepalive ${id} refused (409); cannot read the card (${err?.cause?.code || err?.name || 'error'}); retrying`);
+    lastKeepaliveMs.delete(id);
+    return;
+  }
+  if (finished) return;
+  if (res.status === 401 || res.status === 403) return finish(EXIT.STREAM_LOST, `stream lost: reading ${id} refused (HTTP ${res.status})`);
+  if (res.status === 404) return dropCard(id, 'card no longer exists (HTTP 404)');
+  if (!res.ok) {
+    say(`keepalive ${id} refused (409); reading the card answered HTTP ${res.status}; retrying`);
+    lastKeepaliveMs.delete(id);
+    return;
+  }
+  const task = await readJson(res);
+  const rec = held?.get(id);
+  const before = rec?.reclaim_count ?? 0;
+  const count = Number.isInteger(task?.reclaim_count) ? task.reclaim_count : before;
+  if (!isHeldBy(task, opts.agentId)) {
+    held?.delete(id);
+    const owner = task?.assigned_agent ? `now held by ${task.assigned_agent}` : 'no owner';
+    const how = count > before || String(task?.status).toUpperCase() === 'READY' ? 'reclaimed' : 'no longer ours';
+    return finish(EXIT.RECLAIMED, `reclaimed ${id} ${how} (seen on a refused keep-alive; status=${task?.status ?? '?'}, ${owner})${task?.project ? ` project=${task.project}` : ''}`);
+  }
+  const expiresMs = Date.parse(task.claim_expires_at);
+  if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+    return finish(EXIT.LEASE_WARNING, `lease_warning ${id} lease expired; keep-alive refused (not_lease_holder) status=${task.status}`);
+  }
+  // Still ours with a live lease: a transient refusal. Refresh and retry.
+  if (rec) {
+    rec.claim_expires_at = task.claim_expires_at ?? rec.claim_expires_at;
+    rec.stall_deadline_at = task.stall_deadline_at ?? rec.stall_deadline_at;
+  }
+  lastKeepaliveMs.delete(id);
+}
+
 async function keepAlive(id, why) {
   if (!opts.keepalive || finished) return;
   if (Date.now() >= maxWaitEndMs) return expire();
-  if (inflight.has(id)) return;
+  if (inflight.has(id) || stopped.has(id)) return;
   const last = lastKeepaliveMs.get(id);
   if (last !== undefined && Date.now() - last < THROTTLE_MS) return;
+  const forMs = Math.floor(maxWaitEndMs - Date.now());
+  if (forMs < 1000) return; // about to expire: never send a wait-less log
   inflight.add(id);
   lastKeepaliveMs.set(id, Date.now());
   const n = keepaliveCount + 1;
-  const forMs = Math.max(0, Math.floor(maxWaitEndMs - Date.now()));
-  const body = { agent_id: opts.agentId, message: keepaliveMessage(opts.waitReason, n, why) };
-  if (serverTakesWait && forMs >= 1000) body.wait = { reason: opts.waitReason, for_ms: forMs };
+  const body = {
+    agent_id: opts.agentId,
+    message: keepaliveMessage(opts.waitReason, n, why),
+    wait: { reason: opts.waitReason, for_ms: forMs },
+  };
   const project = held?.get(id)?.project || opts.project;
   try {
-    const post = () => fetch(`${opts.url}/tasks/${encodeURIComponent(id)}/logs?project=${encodeURIComponent(project)}`, {
+    const res = await fetch(`${opts.url}/tasks/${encodeURIComponent(id)}/logs?project=${encodeURIComponent(project)}`, {
       method: 'POST',
       headers: { ...baseHeaders(), 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(POST_TIMEOUT_MS)]),
     });
-    let res = await post();
     if (finished) return;
-    if (res.status === 400 && body.wait) {
-      // A server with declared waits disabled (KANBAN_MAX_WAIT_MS=0): a plain
-      // holder log still moves the stall clock.
-      serverTakesWait = false;
-      delete body.wait;
-      res = await post();
-      if (finished) return;
-    }
     if (res.status === 401 || res.status === 403) {
       return finish(EXIT.STREAM_LOST, `stream lost: keep-alive for ${id} refused (HTTP ${res.status})`);
     }
-    if (res.status === 404 || res.status === 409) {
-      // Gone, or no longer ours (not_lease_holder). A reclaim arrives on the
-      // stream (exit 12); a handoff simply drops the card from the watch.
-      held?.delete(id);
-      say(`keepalive ${id} skipped: HTTP ${res.status} (no longer held)`);
-      if (opts.untilFree && held && held.size === 0) finish(EXIT.STOPPED, 'free: no cards held');
-      return;
+    if (res.status === 404) return dropCard(id, 'card no longer exists (HTTP 404)');
+    if (res.status === 400) {
+      const err = await readJson(res);
+      return stopCard(id, `wait refused (HTTP 400${err?.error ? `: ${err.error}` : ''})`);
+    }
+    if (res.status === 409) {
+      const err = await readJson(res);
+      if (err?.reason === 'wait_budget_exhausted') return stopCard(id, 'wait budget exhausted (HTTP 409 wait_budget_exhausted)');
+      return await reconcile(id, project);
     }
     if (!res.ok) {
       say(`keepalive ${id} failed: HTTP ${res.status}; retrying`);
@@ -240,13 +315,13 @@ async function keepAlive(id, why) {
       return;
     }
     keepaliveCount = n;
-    let task = null;
-    try { task = await res.json(); } catch { /* keep the old record */ }
+    const task = await readJson(res);
     if (task && held?.has(id)) {
       const rec = held.get(id);
       if (task.stall_deadline_at !== undefined) rec.stall_deadline_at = task.stall_deadline_at;
       if (task.claim_expires_at !== undefined) rec.claim_expires_at = task.claim_expires_at;
       if (Number.isFinite(task.stall_window_ms)) rec.stall_window_ms = task.stall_window_ms;
+      if (Number.isFinite(task.lease_window_ms)) rec.lease_window_ms = task.lease_window_ms;
     }
     const now = Date.now();
     const parts = [`keepalive ${id} #${n}`, why ? `(${why})` : ''];
@@ -266,6 +341,7 @@ async function keepAlive(id, why) {
 const THROTTLE_MS = Math.min(TICK_MS, 15_000);
 function throttled(now) {
   const out = new Set(inflight);
+  for (const id of stopped.keys()) out.add(id);
   for (const [id, at] of lastKeepaliveMs) if (now - at < THROTTLE_MS) out.add(id);
   return out;
 }
@@ -354,8 +430,14 @@ async function connectOnce() {
 let attempt = 0;
 function sleep(ms) {
   return new Promise((resolve) => {
-    backoffTimer = setTimeout(resolve, ms);
-    controller.signal.addEventListener('abort', () => { clearTimeout(backoffTimer); resolve(); }, { once: true });
+    // Remove the abort listener when the timer wins, so a long outage does
+    // not pile one listener per backoff onto the watcher's signal.
+    const onAbort = () => { clearTimeout(backoffTimer); resolve(); };
+    backoffTimer = setTimeout(() => {
+      controller.signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    controller.signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 

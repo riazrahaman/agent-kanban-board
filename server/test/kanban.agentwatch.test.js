@@ -339,7 +339,9 @@ describe('agent-watch --keepalive: decisions', () => {
   it('a stall_warning / lease_warning frame becomes a keep-alive, a reclaim still exits 12', () => {
     const held = initialHeld([card()], 'builder-1');
     const o = { ...opts, keepalive: true };
-    assert.deepEqual(decideFrame(frame('stall_warning', card()), held, o), { action: 'keepalive', id: 'c1', why: 'stall_warning', project: 'kanbann' });
+    const d = decideFrame(frame('stall_warning', card()), held, o);
+    assert.equal(d.action, 'keepalive');
+    assert.deepEqual(d.targets, [{ id: 'c1', why: 'stall_warning', project: 'kanbann' }]);
     assert.equal(decideFrame(frame('lease_warning', card()), held, o).action, 'keepalive');
     const after = card({ status: 'READY', assigned_agent: null });
     assert.equal(decideFrame(frame('reclaimed', after, { reason: 'progress_stalled' }), held, o).code, EXIT.RECLAIMED);
@@ -415,8 +417,8 @@ describe('agent-watch --keepalive: decisions', () => {
 
 // A scriptable fake board: /auth/stream-ticket, /events (SSE, primed),
 // /tasks/:id/logs. Each /events connection runs `onStream(res, n)`.
-async function fakeBoard({ tasks = [], onStream, onLog, eventsStatus = 200, mintStatus = 200 } = {}) {
-  const state = { streams: 0, mints: 0, logs: [], open: new Set() };
+async function fakeBoard({ tasks = [], onStream, onLog, onGet, eventsStatus = 200, mintStatus = 200 } = {}) {
+  const state = { streams: 0, mints: 0, logs: [], gets: [], open: new Set() };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'POST' && url.pathname === '/api/auth/stream-ticket') {
@@ -441,6 +443,13 @@ async function fakeBoard({ tasks = [], onStream, onLog, eventsStatus = 200, mint
       const entry = { id: decodeURIComponent(m[1]), headers: req.headers, body: JSON.parse(raw), project: url.searchParams.get('project') };
       state.logs.push(entry);
       const [status, body] = onLog ? onLog(entry, state) : [200, {}];
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(body));
+    }
+    const g = url.pathname.match(/^\/api\/tasks\/([^/]+)$/);
+    if (req.method === 'GET' && g && onGet) {
+      state.gets.push(decodeURIComponent(g[1]));
+      const [status, body] = onGet(decodeURIComponent(g[1]), state);
       res.writeHead(status, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(body));
     }
@@ -603,5 +612,121 @@ describe('agent-watch: reconnect and keep-alive against a fake board', () => {
         assert.equal(board.state.logs.length, 0, 'the default mode never writes');
       } finally { await board.close(); }
     }
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Review round 1 (Astra): every eligible card, effective lease window, no
+// plain-log fallback, 409 reconciliation.
+// ---------------------------------------------------------------------------
+
+describe('agent-watch --keepalive: review fixes (decisions)', () => {
+  it('a tick returns EVERY eligible card, skipping throttled ones', () => {
+    const held = initialHeld([
+      card({ id: 'a', stall_deadline_at: iso(60000) }),
+      card({ id: 'b', stall_deadline_at: iso(60 * 60000), claim_expires_at: iso(30000) }),
+      card({ id: 'c', stall_deadline_at: iso(60 * 60000), claim_expires_at: iso(60 * 60000) }),
+    ], 'builder-1');
+    const o = { nowMs: NOW, keepalive: true, stallMarginMs: 8 * 60000, marginMs: 2 * 60000 };
+    const d = decideTick(held, o);
+    assert.deepEqual(d.targets.map((t) => t.id), ['a', 'b']);
+    assert.deepEqual(decideTick(held, { ...o, skip: new Set(['a']) }).targets.map((t) => t.id), ['b']);
+    assert.equal(decideTick(held, { ...o, skip: new Set(['a', 'b']) }).action, 'continue');
+  });
+
+  it('gap recovery keeps alive every card whose warning fell in the gap', () => {
+    const list = [
+      card({ id: 'a', stall_deadline_at: iso(4 * 60000), stall_window_ms: 30 * 60000 }),
+      card({ id: 'b', stall_deadline_at: iso(5 * 60000), stall_window_ms: 30 * 60000 }),
+    ];
+    const d = decideGap(null, initialHeld(list, 'builder-1'), { nowMs: NOW, gapStartMs: NOW - 10 * 60000, keepalive: true });
+    assert.deepEqual(d.targets.map((t) => t.id), ['a', 'b']);
+  });
+
+  it('a missed lease warning on an UNPINNED lease is found via lease_window_ms', () => {
+    const t = card({ stall_deadline_at: iso(60 * 60000), stall_window_ms: 120 * 60000, claim_expires_at: iso(60000), claim_lease_ms: null, lease_window_ms: 10 * 60000 });
+    const primed = initialHeld([t], 'builder-1');
+    assert.equal(decideGap(null, primed, { nowMs: NOW, gapStartMs: NOW - 5 * 60000 }).code, EXIT.LEASE_WARNING);
+    const old = initialHeld([{ ...t, lease_window_ms: undefined }], 'builder-1');
+    assert.equal(decideGap(null, old, { nowMs: NOW, gapStartMs: NOW - 5 * 60000 }).action, 'continue', 'older servers: no window known');
+  });
+
+  it('the backoff sleep removes its abort listener when the timer fires', () => {
+    const src = readFileSync(watchScript, 'utf8');
+    assert.match(src, /removeEventListener\('abort', onAbort\)/);
+  });
+});
+
+describe('agent-watch --keepalive: review fixes (fake board)', () => {
+  const near = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 60000).toISOString(), ...over });
+  const KA = ['--keepalive', '--wait-reason', 'gates'];
+  const env = { KANBAN_TOKEN: 'tok-review-fixes' };
+
+  it('a 400 on the wait stops that card: no plain-log retry; with nothing left to keep it exits 14', async () => {
+    const board = await fakeBoard({ tasks: [near()], onLog: () => [400, { error: 'declared waits are disabled' }] });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.KEEPALIVE_EXPIRED, r.out);
+      assert.match(r.out, /^keepalive k1 stopped: wait refused \(HTTP 400: declared waits are disabled\)/m);
+      assert.match(r.out, /^keepalive stopped: every held card refused a wait/m);
+      assert.equal(board.state.logs.length, 1, 'exactly one attempt, no fallback');
+      assert.ok(board.state.logs.every((l) => l.body.wait), 'every write is a declared wait');
+    } finally { await board.close(); }
+  });
+
+  it('409 wait_budget_exhausted stops only that card; the others keep being kept alive', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ id: 'k1' }), near({ id: 'k2' })],
+      onLog: (e) => (e.id === 'k1'
+        ? [409, { error: 'Wait budget exhausted', reason: 'wait_budget_exhausted' }]
+        : [200, liveCard({ id: 'k2', stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString() })]),
+    });
+    try {
+      const r = await runWatch(board, KA, { env, until: (out) => /k1 stopped/.test(out) && /^keepalive k2 #/m.test(out) });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.equal(board.state.logs.filter((l) => l.id === 'k1').length, 1, 'k1 is not retried');
+      assert.ok(board.state.logs.some((l) => l.id === 'k2'), 'both cards handled in the same tick');
+    } finally { await board.close(); }
+  });
+
+  it('a 409 not_lease_holder that beats the reclaim frame is reconciled by GET: reclaimed -> exit 12', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ reclaim_count: 0 })],
+      onLog: () => [409, { error: 'not holder', reason: 'not_lease_holder' }],
+      onGet: () => [200, liveCard({ status: 'READY', assigned_agent: null, reclaim_count: 1 })],
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.RECLAIMED, r.out);
+      assert.match(r.out, /^reclaimed k1 reclaimed \(seen on a refused keep-alive; status=READY, no owner\)/m);
+      assert.deepEqual(board.state.gets, ['k1']);
+    } finally { await board.close(); }
+  });
+
+  it('a 409 not_lease_holder on a card still ours but past its lease exits 11', async () => {
+    const board = await fakeBoard({
+      tasks: [near()],
+      onLog: () => [409, { error: 'not holder', reason: 'not_lease_holder' }],
+      onGet: () => [200, liveCard({ claim_expires_at: new Date(Date.now() - 1000).toISOString() })],
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.LEASE_WARNING, r.out);
+      assert.match(r.out, /^lease_warning k1 lease expired; keep-alive refused/m);
+    } finally { await board.close(); }
+  });
+
+  it('a 409 for a card now held by another agent also exits 12 (not ours), never silently 0', async () => {
+    const board = await fakeBoard({
+      tasks: [near()],
+      onLog: () => [409, { error: 'not holder', reason: 'not_lease_holder' }],
+      onGet: () => [200, liveCard({ status: 'IN_REVIEW', assigned_agent: 'reviewer-1' })],
+    });
+    try {
+      const r = await runWatch(board, [...KA, '--until-free'], { env });
+      assert.equal(r.code, EXIT.RECLAIMED, r.out);
+      assert.match(r.out, /no longer ours .*now held by reviewer-1/);
+    } finally { await board.close(); }
   });
 });

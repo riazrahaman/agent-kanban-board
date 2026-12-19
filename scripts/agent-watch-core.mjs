@@ -44,6 +44,8 @@ function record(task) {
     status: task.status ?? null,
     claim_expires_at: task.claim_expires_at ?? null,
     claim_lease_ms: Number.isFinite(task.claim_lease_ms) ? task.claim_lease_ms : null,
+    // v3.29.0 servers: the EFFECTIVE window (pinned or the default TTL).
+    lease_window_ms: Number.isFinite(task.lease_window_ms) ? task.lease_window_ms : null,
     stall_deadline_at: task.stall_deadline_at ?? null,
     stall_window_ms: Number.isFinite(task.stall_window_ms) ? task.stall_window_ms : null,
     reclaim_count: Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0,
@@ -86,8 +88,18 @@ function wake(code, kind, id, detail) {
   return { action: 'exit', code, line: `${kind} ${id}${detail ? ` ${detail}` : ''}` };
 }
 
+function target(id, why, project) {
+  return { id, why, project: project ?? null };
+}
+
+/** A keepalive decision for one or more cards (`targets`; id/why mirror the first). */
 function keepalive(id, why, project) {
-  return { action: 'keepalive', id, why, project: project ?? null };
+  return keepaliveAll([target(id, why, project)]);
+}
+
+function keepaliveAll(targets) {
+  if (!targets.length) return null;
+  return { action: 'keepalive', id: targets[0].id, why: targets[0].why, project: targets[0].project, targets };
 }
 
 /**
@@ -146,22 +158,25 @@ function freeCheck(held, untilFree) {
  * also covers a warning the stream never delivered (a reconnect gap, a board
  * restart). A card within `stallMarginMs` of `stall_deadline_at`, or within
  * `marginMs` of `claim_expires_at`, yields `{ action: 'keepalive', id }`.
- * `skip` (a Set of ids) passes over cards whose write is in flight or throttled.
+ * `skip` (a Set of ids) passes over cards whose write is in flight, throttled
+ * or stopped. Every eligible card is returned in `targets`.
  */
 export function decideTick(held, { nowMs = Date.now(), marginMs = 0, untilFree = false, keepalive: keepaliveMode = false, stallMarginMs = 0, skip = null } = {}) {
   if (keepaliveMode) {
+    // Every eligible card, not just the first: one card's failing or
+    // throttled write must never starve the others.
+    const targets = [];
     for (const card of held.values()) {
-      if (skip && skip.has(card.id)) continue; // in flight / just written: let the next card through
+      if (skip && skip.has(card.id)) continue; // in flight / just written / stopped
       const stallMs = Date.parse(card.stall_deadline_at);
-      if (stallMarginMs > 0 && !Number.isNaN(stallMs) && stallMs - nowMs <= stallMarginMs) {
-        return keepalive(card.id, `stall_deadline_in=${fmtLeft(stallMs - nowMs)}`, card.project);
-      }
       const leaseMs = Date.parse(card.claim_expires_at);
-      if (marginMs > 0 && !Number.isNaN(leaseMs) && leaseMs - nowMs <= marginMs) {
-        return keepalive(card.id, `lease_expires_in=${fmtLeft(leaseMs - nowMs)}`, card.project);
+      if (stallMarginMs > 0 && !Number.isNaN(stallMs) && stallMs - nowMs <= stallMarginMs) {
+        targets.push(target(card.id, `stall_deadline_in=${fmtLeft(stallMs - nowMs)}`, card.project));
+      } else if (marginMs > 0 && !Number.isNaN(leaseMs) && leaseMs - nowMs <= marginMs) {
+        targets.push(target(card.id, `lease_expires_in=${fmtLeft(leaseMs - nowMs)}`, card.project));
       }
     }
-    return freeCheck(held, untilFree);
+    return keepaliveAll(targets) || freeCheck(held, untilFree);
   }
   if (marginMs > 0) {
     for (const card of held.values()) {
@@ -197,25 +212,30 @@ export function decideGap(prevHeld, nextHeld, { nowMs = Date.now(), gapStartMs =
     }
   }
   if (gapStartMs === null) return { action: 'continue' };
+  const targets = [];
   for (const card of nextHeld.values()) {
     const stallMs = Date.parse(card.stall_deadline_at);
     if (!Number.isNaN(stallMs) && card.stall_window_ms) {
       const warnAt = stallMs - card.stall_window_ms * (1 - WARNING_FRACTION);
       if (warnAt >= gapStartMs && warnAt <= nowMs) {
-        if (keepaliveMode) return keepalive(card.id, 'stall_warning (missed during a stream gap)', card.project);
-        return wake(EXIT.STALL_WARNING, 'stall_warning', card.id, `missed during a stream gap stall_deadline_in=${fmtLeft(stallMs - nowMs)}`);
+        if (!keepaliveMode) return wake(EXIT.STALL_WARNING, 'stall_warning', card.id, `missed during a stream gap stall_deadline_in=${fmtLeft(stallMs - nowMs)}`);
+        targets.push(target(card.id, 'stall_warning (missed during a stream gap)', card.project));
+        continue;
       }
     }
+    // The pinned window, else the server's effective window (v3.29.0
+    // lease_window_ms), so an unpinned default-TTL lease is covered too.
+    const leaseWindow = card.claim_lease_ms || card.lease_window_ms;
     const leaseMs = Date.parse(card.claim_expires_at);
-    if (!Number.isNaN(leaseMs) && card.claim_lease_ms) {
-      const warnAt = leaseMs - card.claim_lease_ms * (1 - WARNING_FRACTION);
+    if (!Number.isNaN(leaseMs) && leaseWindow) {
+      const warnAt = leaseMs - leaseWindow * (1 - WARNING_FRACTION);
       if (warnAt >= gapStartMs && warnAt <= nowMs) {
-        if (keepaliveMode) return keepalive(card.id, 'lease_warning (missed during a stream gap)', card.project);
-        return wake(EXIT.LEASE_WARNING, 'lease_warning', card.id, `missed during a stream gap lease_expires_in=${fmtLeft(leaseMs - nowMs)}`);
+        if (!keepaliveMode) return wake(EXIT.LEASE_WARNING, 'lease_warning', card.id, `missed during a stream gap lease_expires_in=${fmtLeft(leaseMs - nowMs)}`);
+        targets.push(target(card.id, 'lease_warning (missed during a stream gap)', card.project));
       }
     }
   }
-  return { action: 'continue' };
+  return keepaliveAll(targets) || { action: 'continue' };
 }
 
 /**
