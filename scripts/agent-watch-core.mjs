@@ -36,8 +36,41 @@ export function isHeldBy(task, agentId) {
   return norm(task.assigned_agent) !== '' && norm(task.assigned_agent) === norm(agentId);
 }
 
-/** A held-card record: only the fields the decisions need. */
-function record(task) {
+// v3.29.1: a claim GENERATION per held record. Servers from v3.29.1 issue a
+// `claim_id`, fresh on every claim / assign / hand-off and kept across
+// renewals, so it IS the generation: same claim_id, same claim. Against an
+// older server (no claim_id) the watcher numbers claims itself: a record keeps
+// its predecessor's `gen` while the card stays held with an unchanged
+// reclaim_count, and gets a fresh one when it enters custody or reclaim_count
+// moves (a same-agent /assign is invisible there). A keep-alive captures `gen`
+// at dispatch; a response that arrives after the generation moved on belongs to
+// an older claim and must not touch the newer one (isSameClaim).
+let genSeq = 0;
+const claimIdOf = (task) => (typeof task?.claim_id === 'string' && task.claim_id !== '' ? task.claim_id : null);
+function claimGen(task, prev) {
+  const claimId = claimIdOf(task);
+  const count = Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0;
+  const same = prev && Number.isInteger(prev.gen) && (claimId !== null || prev.claim_id
+    ? prev.claim_id === claimId
+    : (prev.reclaim_count ?? 0) === count);
+  if (same) return prev.gen;
+  genSeq += 1;
+  return genSeq;
+}
+
+/**
+ * Does the held record for `id` still belong to the claim generation `gen`
+ * captured when a request was dispatched? False once the card left custody or
+ * a newer claim replaced it.
+ */
+export function isSameClaim(held, id, gen) {
+  const rec = held?.get(String(id));
+  return Boolean(rec) && Number.isInteger(gen) && rec.gen === gen;
+}
+
+/** A held-card record: only the fields the decisions need. `prev` is the
+ * record it replaces (same card), if any, to carry the claim generation. */
+function record(task, prev = null) {
   return {
     id: String(task.id),
     project: task.project ?? null,
@@ -49,14 +82,17 @@ function record(task) {
     stall_deadline_at: task.stall_deadline_at ?? null,
     stall_window_ms: Number.isFinite(task.stall_window_ms) ? task.stall_window_ms : null,
     reclaim_count: Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0,
+    claim_id: claimIdOf(task),
+    gen: claimGen(task, prev),
   };
 }
 
-/** Build the initial held map (id -> record) from a GET /tasks list. */
-export function initialHeld(tasks, agentId) {
+/** Build the initial held map (id -> record) from a GET /tasks list. On a
+ * re-prime, `prevHeld` carries the claim generation of cards still held. */
+export function initialHeld(tasks, agentId, prevHeld = null) {
   const held = new Map();
   for (const t of Array.isArray(tasks) ? tasks : []) {
-    if (isHeldBy(t, agentId)) held.set(String(t.id), record(t));
+    if (isHeldBy(t, agentId)) held.set(String(t.id), record(t, prevHeld?.get(String(t.id)) ?? null));
   }
   return held;
 }
@@ -132,14 +168,14 @@ export function decideFrame({ event, data }, held, { agentId, nowMs = Date.now()
     return freeCheck(held, untilFree);
   }
   if ((kind === 'stall_warning' || kind === 'lease_warning') && heldNow) {
-    held.set(id, record(task));
+    held.set(id, record(task, held.get(id)));
     // --keepalive: answer the warning with a holder write instead of waking.
     if (keepaliveMode) return keepalive(id, kind, task.project);
     return wake(kind === 'stall_warning' ? EXIT.STALL_WARNING : EXIT.LEASE_WARNING, kind, id, describe(task, nowMs));
   }
 
   if (GONE_KINDS.has(kind) || !heldNow) held.delete(id);
-  else held.set(id, record(task));
+  else held.set(id, record(task, held.get(id)));
   return freeCheck(held, untilFree);
 }
 

@@ -23,6 +23,7 @@ import {
 import { notify, emitTaskSignal } from './listeners.js';
 import { ACTIVE_STATUS_SET, STATUSES } from '../state-machine.js';
 import { createLogger } from '../logger.js';
+import { randomUUID } from 'node:crypto';
 
 const log = createLogger('reaper');
 
@@ -203,6 +204,9 @@ export function withStallFields(task) {
     // claim_lease_ms, else the live KANBAN_CLAIM_TTL_MS default), so a client
     // can place the lease_warning point (80%) without knowing server config.
     lease_window_ms: task.assigned_agent && task.claim_expires_at ? leaseWindowFor(task) : null,
+    // v3.29.1: the current claim's identifier (see newClaimId). Always present;
+    // null when nobody holds the card (or for a legacy card held before 3.29.1).
+    claim_id: task.assigned_agent ? (task.claim_id ?? null) : null,
   };
   delete out.waiting_by;
   delete out.waiting_since;
@@ -332,8 +336,30 @@ function sweepLeaseWarnings(nowMs) {
   return warned;
 }
 
+// v3.29.1: a server-issued claim identifier. Set FRESH on every grant of a
+// card to an agent (claim, re-claim, operator /assign, custody handed to a
+// different worker), kept across renewals and the holder's own transitions,
+// and cleared (null) wherever ownership is released (release, demotion to
+// READY, reclaim, unblock-to-READY, trash restore). Clients such as
+// agent-watch use it to tell one claim from the next even when the agent and
+// reclaim_count are unchanged (a same-agent /assign, a release + re-claim).
+export function newClaimId() {
+  return randomUUID();
+}
+
 export function leaseWindowFor(task) {
   return task.claim_lease_ms ?? getClaimTtlMs();
+}
+
+// v3.29.1: true when the card carries a lease that has already expired at
+// `nowMs` (claim_expires_at <= now), whether or not the reaper has swept it
+// yet. Holder writes (PATCH, heartbeat, log) use it under the mutation lock so
+// a lapsed lease is never renewed back to life. A card with no lease is not
+// "lapsed" (there is nothing to resurrect).
+export function leaseLapsedAt(task, nowMs) {
+  if (!task || task.claim_expires_at === null || task.claim_expires_at === undefined) return false;
+  const expiresMs = Date.parse(task.claim_expires_at);
+  return !Number.isFinite(expiresMs) || expiresMs <= nowMs;
 }
 
 export function resolveLeaseMs(requested) {
@@ -488,6 +514,7 @@ export function isoFromMs(ms) {
     const candidate = structuredClone(task);
     candidate.status = STATUSES.READY;
     candidate.assigned_agent = null;
+    candidate.claim_id = null; // v3.29.1
     candidate.claim_expires_at = null;
     candidate.claim_lease_ms = null;
     clearWait(candidate);
