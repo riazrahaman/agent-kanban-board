@@ -15,6 +15,8 @@
   --color-fail-bg: var(--fail-bg);
   --color-warn: var(--warn);
   --color-warn-bg: var(--warn-bg);
+  --color-prio: var(--prio);
+  --color-prio-bg: var(--prio-bg);
   --color-block: var(--block);
   --color-block-bg: var(--block-bg);
   --color-live: var(--live);
@@ -56,6 +58,11 @@
   --pass: var(--up);       --pass-bg: var(--up-bg);
   --fail: var(--down);     --fail-bg: var(--down-bg);
   --warn: #8A6A12;         --warn-bg: #f6efdc;   /* 4.89:1 */
+  /* Design hybrid R2: HIGH priority is importance, not trouble, so it gets its
+     own burnt-ochre accent and the strong red (--fail/--down) is reserved for
+     exceptions (BLOCKED, stalled, errors). 5.28:1 on --prio-bg, 5.95:1 on
+     --surface. Pinned by lib/designHybrid.test.mjs. */
+  --prio: #94500f;         --prio-bg: #f8ecdc;
   --block: #4A4D52;        --block-bg: #ece7db;  /* 8.20:1 — grey: stalled, not bad */
   --live: #1F5673;         --live-bg: #e4ecf0;   /* 7.69:1 — running now */
   --test: #6B4E9B;         --test-bg: #ece5f5;   /* 6.4:1 — verification stage (violet) */
@@ -91,6 +98,9 @@
   --down: #ff7a55; --down-bg: rgba(255, 122, 85, 0.18);
   /* amber gold: warn/caution (--c-lang) */
   --warn: #f2c14e; --warn-bg: rgba(242, 193, 78, 0.16);
+  /* soft orange-ochre: HIGH priority (not the coral danger token).
+     5.40:1 on --prio-bg over --surface, 7.13:1 on --surface. */
+  --prio: #f59a3f; --prio-bg: rgba(245, 154, 63, 0.16);
   /* slate grey: stalled/backlog (--c-cfg) */
   --block: #9ba6b8;--block-bg: rgba(155, 166, 184, 0.14);
   /* sky blue: active/running (--c-run) — lightened from the Field Guide's

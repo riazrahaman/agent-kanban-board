@@ -6,7 +6,7 @@ const STATUS_STYLES = {
   IN_PROGRESS: { stripe: 'border-l-live', badge: 'bg-live-bg text-live' },
   PLANNING: { stripe: 'border-l-block', badge: 'bg-muted-bg text-muted' },
   READY: { stripe: 'border-l-line', badge: 'bg-muted-bg text-muted' },
-  BLOCKED: { stripe: 'border-l-block', badge: 'bg-block-bg text-block' },
+  BLOCKED: { stripe: 'border-l-fail', badge: 'bg-fail-bg text-fail' },
   BACKLOG: { stripe: 'border-l-line', badge: 'bg-muted-bg text-muted' },
   UNKNOWN: { stripe: 'border-l-line', badge: 'bg-muted-bg text-muted' },
 }
