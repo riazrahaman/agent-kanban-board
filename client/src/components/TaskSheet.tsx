@@ -183,16 +183,16 @@ export default function TaskSheet({ task, onClose }: Props) {
                 <h2 className="text-base font-semibold leading-snug text-ink break-words [overflow-wrap:anywhere]">
                   {decodeStored(task.title)}
                 </h2>
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]">
                   <span
-                    className={`border px-1.5 py-0.5 uppercase tracking-wider ${PRIORITY_BADGE[normalizePriority(task.priority)]}`}
+                    className={`border px-1.5 py-0.5 font-mono uppercase tracking-wider ${PRIORITY_BADGE[normalizePriority(task.priority)]}`}
                   >
                     {task.priority}
                   </span>
                   <StatusBadge status={task.status} />
                   {task.project && (
                     <span
-                      className="min-w-0 max-w-[12rem] truncate border border-line bg-muted-bg px-1.5 py-0.5 text-muted"
+                      className="min-w-0 max-w-[12rem] truncate border border-line bg-muted-bg px-1.5 py-0.5 font-sans text-[11px] leading-4 text-muted"
                       title={`Project: ${task.project}`}
                     >
                       {task.project}
@@ -200,7 +200,7 @@ export default function TaskSheet({ task, onClose }: Props) {
                   )}
                   {task.milestone && (
                     <span
-                      className="min-w-0 max-w-[12rem] truncate border border-live bg-live-bg px-1.5 py-0.5 text-live"
+                      className="min-w-0 max-w-[12rem] truncate border border-live bg-live-bg px-1.5 py-0.5 font-sans text-[11px] leading-4 text-live"
                       title={`Milestone: ${task.milestone}`}
                     >
                       ◇ {task.milestone}
@@ -208,7 +208,7 @@ export default function TaskSheet({ task, onClose }: Props) {
                   )}
                   {task.assigned_agent && (
                     <span
-                      className="min-w-0 max-w-[14rem] truncate border border-line bg-muted-bg px-1.5 py-0.5 text-ink tabular-nums"
+                      className="min-w-0 max-w-[14rem] truncate border border-line bg-muted-bg px-1.5 py-0.5 font-sans text-[11px] leading-4 text-ink tabular-nums"
                       title={task.assigned_agent}
                     >
                       {task.assigned_agent}
@@ -328,7 +328,8 @@ export default function TaskSheet({ task, onClose }: Props) {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span
-                            className="min-w-0 truncate border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink"
+                            data-testid="comment-actor"
+                            className="min-w-0 truncate border border-line bg-surface px-1.5 py-0.5 font-sans text-[11px] leading-4 text-ink"
                             title={comment.agent_id}
                           >
                             {comment.agent_id}
@@ -374,7 +375,8 @@ export default function TaskSheet({ task, onClose }: Props) {
                               justify-between row. min-w-0 + truncate keeps it one
                               line; the timestamp is pinned so it can't be squeezed. */}
                           <span
-                            className="min-w-0 truncate border border-line bg-muted-bg px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink"
+                            data-testid="log-actor"
+                            className="min-w-0 truncate border border-line bg-muted-bg px-1.5 py-0.5 font-sans text-[11px] leading-4 text-ink"
                             title={log.agent_id}
                           >
                             {log.agent_id}

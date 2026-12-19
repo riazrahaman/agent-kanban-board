@@ -5,14 +5,21 @@
 // These guards read the real tokens in index.css and the component source,
 // and compute WCAG 2.x contrast rather than trusting a comment.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync, readdirSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8')
 const css = read('index.css')
+
+/** Every .ts/.tsx under `dir`, as paths relative to client/src. */
+function sourceFiles(dir) {
+  return readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((e) => e.isFile() && /\.tsx?$/.test(e.name))
+    .map((e) => relative(SRC, join(e.parentPath ?? e.path, e.name)))
+}
 
 function block(selector) {
   const start = css.indexOf(`\n${selector} {`)
@@ -94,11 +101,21 @@ test('one solid 2px focus ring, >= 3:1 against the page and surface in both them
     }
   }
   // Nothing may switch the ring off again, and nothing may draw a rival one.
-  for (const file of ['App.tsx', 'components/TaskCard.tsx', 'components/BoardFilters.tsx', 'components/ProjectPicker.tsx', 'components/TaskSheet.tsx', 'components/BugReportDialog.tsx', 'components/SeverityDot.tsx', 'components/SignalRail.tsx']) {
+  // Every .ts/.tsx under client/src is scanned (About and its figures too),
+  // so a new component cannot quietly opt out. A legitimate exception must be
+  // added to FOCUS_EXCEPTIONS with the file and the reason; there are none.
+  const FOCUS_EXCEPTIONS = new Map([
+    // ['relative/path.tsx', 'why this element needs no visible ring'],
+  ])
+  const files = sourceFiles(SRC)
+  assert.ok(files.length > 40, `expected to scan the whole client source, found ${files.length} files`)
+  for (const file of files) {
+    if (FOCUS_EXCEPTIONS.has(file)) continue
     const source = read(file)
-    assert.doesNotMatch(source, /focus:outline-none|\boutline-none\b|outline-hidden/, `${file} must not suppress the focus ring`)
+    assert.doesNotMatch(source, /\boutline-none\b|\boutline-hidden\b|\boutline-0\b/, `${file} must not suppress the focus ring`)
     assert.doesNotMatch(source, /ring-blue/, `${file} must not use the undefined ring-blue`)
   }
+  assert.doesNotMatch(css, /outline:\s*(none|0)\b/, 'index.css must not switch the outline off either')
 })
 
 test('no edge fade hides the peeking column header (and its count)', () => {
@@ -167,7 +184,28 @@ test('the milestone chip shares the wrapping meta row with the stall and harness
   for (const marker of ['<StallChip', 'data-testid="harness-chip"', 'task.milestone &&']) {
     assert.ok(group.includes(marker), `${marker} must sit in the one meta row`)
   }
-  // Chips are not interactive, so wrapping never shrinks a touch target; the
-  // row wraps (flex-wrap) rather than clipping on a phone-width column.
-  assert.match(row, /flex-wrap/)
+  // Chips are not interactive, so wrapping never shrinks a touch target. The
+  // milestone chip may ellipsise inside the row but never widens it.
+  const milestone = group.slice(group.indexOf('task.milestone &&'))
+  assert.match(milestone, /className="max-w-full min-w-0 truncate /, 'the milestone chip truncates inside the row')
+  assert.ok(group.indexOf('task.milestone &&') > group.indexOf('data-testid="harness-chip"'), 'milestone follows the harness chip in the same row')
+})
+
+test('the task sheet uses the same sans metadata; ids, stages and timestamps stay mono', () => {
+  const sheet = read('components/TaskSheet.tsx')
+  for (const marker of ['title={`Project: ${task.project}`}', 'title={`Milestone: ${task.milestone}`}', 'title={task.assigned_agent}']) {
+    const at = sheet.indexOf(marker)
+    assert.ok(at > 0, marker)
+    const cls = sheet.slice(0, at).match(/className="([^"]+)"\s*$/)[1]
+    assert.match(cls, /\bfont-sans\b/, `${marker} chip is sans`)
+    assert.doesNotMatch(cls, /uppercase|tracking-/, `${marker} chip is untracked sentence case`)
+  }
+  for (const id of ['comment-actor', 'log-actor']) {
+    const cls = sheet.match(new RegExp(`data-testid="${id}"\\s+className="([^"]+)"`))[1]
+    assert.match(cls, /\bfont-sans\b/, `${id} is sans`)
+    assert.doesNotMatch(cls, /font-mono|uppercase|tracking-/, `${id} is untracked sentence case`)
+  }
+  assert.match(sheet, /font-mono text-xs tabular-nums text-ink tracking-wider"\s+title=\{task\.id\}/, 'the sheet id stays mono')
+  assert.match(sheet, /font-mono uppercase tracking-wider \$\{PRIORITY_BADGE/, 'the priority chip stays uppercase mono')
+  assert.match(sheet, /font-mono text-\[11px\] text-muted"\s+title=\{formatStageOwners/, 'stage owners (stage names) stay mono')
 })

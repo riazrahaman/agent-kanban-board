@@ -394,7 +394,7 @@ export function AskCard() {
             }}
             rows={3}
             maxLength={500}
-            className="w-full resize-y border border-line bg-bg px-3.5 py-3 text-base leading-relaxed text-ink outline-none focus:border-live"
+            className="w-full resize-y border border-line bg-bg px-3.5 py-3 text-base leading-relaxed text-ink focus:border-live"
             placeholder="Ask anything about how this board works — why claims expire, what the reaper does, how a 409 happens…"
           />
         </label>
@@ -429,7 +429,7 @@ export function AskCard() {
               value={password}
               onChange={(e) => onPasswordChange(e.target.value)}
               autoComplete="off"
-              className="min-w-0 flex-1 bg-transparent font-mono text-[15px] text-ink outline-none"
+              className="min-w-0 flex-1 bg-transparent font-mono text-[15px] text-ink"
               placeholder="access password"
             />
           </label>
