@@ -177,9 +177,10 @@ export default function Board({ tasks, onOpen, showProject = false, columnColors
       </button>
 
       <div className="board-viewport relative flex h-full min-w-0 flex-1">
-        {canLeft && (
-          <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-bg to-transparent" />
-        )}
+        {/* Design hybrid R1: no edge fades. The old `w-10` gradients from
+            `bg` sat over the peeking column and hid its header count (the
+            In Progress "2" in the council screenshots). The ‹ › buttons and
+            the always-visible scrollbar already say "there is more". */}
         <div
           ref={scrollRef}
           className="board-scroll flex h-full w-full snap-x snap-proximity scroll-pl-4 gap-4 overflow-x-auto p-2 pb-2 sm:p-4 overscroll-x-contain"
@@ -198,9 +199,6 @@ export default function Board({ tasks, onOpen, showProject = false, columnColors
             />
           ))}
         </div>
-        {canRight && (
-          <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-bg to-transparent" />
-        )}
       </div>
 
       <button

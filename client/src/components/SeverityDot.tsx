@@ -19,7 +19,7 @@ export default function SeverityDot({ task }: Props) {
 
   return (
     <span
-      className={`group/tooltip relative inline-flex h-[11px] w-[11px] shrink-0 cursor-help rounded-[50%] outline-none focus-visible:ring-1 focus-visible:ring-blue focus-visible:ring-offset-1${hollow ? ' border border-muted bg-transparent' : ''}`}
+      className={`group/tooltip relative inline-flex h-[11px] w-[11px] shrink-0 cursor-help rounded-[50%]${hollow ? ' border border-muted bg-transparent' : ''}`}
       style={hollow ? undefined : { backgroundColor: color }}
       tabIndex={0}
       role="img"

@@ -406,7 +406,7 @@ test('Column is responsive (w-[85vw] below md, md:w-72 from md up) and snap-star
     )
     assert.match(
       taskCardSource,
-      /shrink-0 font-mono text-\[10px\] tabular-nums text-warn/,
+      /shrink-0 font-sans text-\[11px\] leading-4 tabular-nums text-warn/,
       'the card issues badge must carry `shrink-0` so it cannot squeeze the agent id',
     )
   })
