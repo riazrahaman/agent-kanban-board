@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import type { Task, TaskStatus } from '../types'
 import TaskCard from './TaskCard'
+import StageIcon from './StageIcon'
 import { capCards } from '../lib/phoneBoard'
 
 type Props = {
@@ -89,6 +90,7 @@ function Column({ status, title, stepNumber, tasks, onOpen, showProject = false,
               {stepNumber}
             </span>
           )}
+          <StageIcon status={normalizedStatus} className={isBlocked ? 'text-fail' : 'text-muted'} />
           <h2 className="truncate font-mono text-xs font-semibold uppercase tracking-wider text-ink">
             {title}
           </h2>
