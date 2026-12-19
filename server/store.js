@@ -163,6 +163,7 @@ import {
   getMaxLeaseMs,
   getProgressStallMs,
   leaseWindowFor,
+  leaseLapsedAt,
   resolveLeaseMs,
   getMaxClaimsPerAgent,
   countActiveClaims,
@@ -251,6 +252,7 @@ export {
   resetLeaseWarnings,
   LEASE_WARNING_FRACTION,
   leaseWindowFor,
+  leaseLapsedAt,
   isReaperEnabled,
   reclaimTask,
   reapExpiredClaims,
@@ -773,6 +775,15 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
        // after this write commits. The pre-write status is the live task's status
        // (updateInMemoryTask has not run yet, so `task` still carries the old one).
     const wasStatus = task.status;
+    // v3.29.1: one lease clock reading for the whole PATCH, taken under the
+    // mutation lock. A lease whose claim_expires_at has passed is LAPSED even
+    // before the reaper sweeps it, and no write by its former holder may renew
+    // it (appendLog has applied the same rule since v3.29.0). The write itself
+    // is still accepted; it just renews nothing. A BLOCKED card is exempt: it
+    // is never swept, and leaving BLOCKED deliberately re-arms the lease
+    // (COR-13 below).
+    const nowMs = nowFn();
+    const priorLapsed = leaseLapsedAt(task, nowMs) && wasStatus !== STATUSES.BLOCKED;
     if ('status' in patch) {
       const nextStatus = normalizeStatus(patch.status);
       if (!nextStatus) {
@@ -847,8 +858,15 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
       if (nextStatus !== wasStatus && actor && role && !isPrivilegedRole(role)) {
         const actorRole = role.toLowerCase() === 'validator' ? 'tester' : role.toLowerCase();
         if (STAGE_OWNER_ROLE[nextStatus] === actorRole) {
+          // v3.29.1: custody passing to a NEW worker arms a fresh lease, but
+          // the lapsed holder moving its own card on (IN_PROGRESS -> IN_REVIEW
+          // stays with the builder) keeps the dead expiry: the transition is
+          // accepted, the lease is not resurrected, and the reaper still gets it.
+          const selfOnLapsed = priorLapsed && actor === task.assigned_agent;
           candidate.assigned_agent = actor;
-          candidate.claim_expires_at = isoFromMs(nowFn() + leaseWindowFor(candidate));
+          if (!selfOnLapsed) {
+            candidate.claim_expires_at = isoFromMs(nowMs + leaseWindowFor(candidate));
+          }
         } else {
           candidate.assigned_agent = null;
           candidate.claim_expires_at = null;
@@ -989,13 +1007,16 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
     // never inherit or extend someone else's claim.
     // v3.24.0: never on a READY card — a stale owner left on one (legacy data)
     // must not be able to write it back to life.
+    // v3.29.1: never a lapsed lease (leaseLapsedAt) either: the holder of a
+    // lease that expired before this write is no longer the holder.
     if (
       candidate.status !== STATUSES.READY &&
       candidate.assigned_agent &&
       candidate.assigned_agent === caller.agent_id &&
-      candidate.claim_expires_at
+      candidate.claim_expires_at &&
+      !(leaseLapsedAt(candidate, nowMs) && wasStatus !== STATUSES.BLOCKED)
     ) {
-      candidate.claim_expires_at = isoFromMs(nowFn() + leaseWindowFor(candidate));
+      candidate.claim_expires_at = isoFromMs(nowMs + leaseWindowFor(candidate));
     }
 
     // COR-13: BLOCKED keeps owner + lease and is never swept, so the old lease
@@ -1007,7 +1028,7 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
       ACTIVE_STATUS_SET.has(candidate.status) &&
       candidate.assigned_agent
     ) {
-      candidate.claim_expires_at = isoFromMs(nowFn() + leaseWindowFor(candidate));
+      candidate.claim_expires_at = isoFromMs(nowMs + leaseWindowFor(candidate));
     }
 
     // §2.4b Fix 3: a HOLDER that PATCHes any one card renews all its OTHER
@@ -1023,10 +1044,13 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
     // some later, unrelated mutation.
     // Batch 3: the primary and the renewed siblings persist in ONE save.
     const semantic = new Map();
-    const renewFor = holderWriteRenewsAll() && caller.agent_id && caller.agent_id === candidate.assigned_agent
+    // v3.29.1: a write whose own lease is lapsed (left unrenewed above) is not
+    // proof of life for the holder's other cards either, as in appendLog.
+    const renewFor = holderWriteRenewsAll() && caller.agent_id && caller.agent_id === candidate.assigned_agent &&
+      !leaseLapsedAt(candidate, nowMs)
       ? caller.agent_id
       : null;
-    const siblingKeys = await persistHolderWrite(candidate, renewFor, nowFn());
+    const siblingKeys = await persistHolderWrite(candidate, renewFor, nowMs);
     for (const key of siblingKeys) {
       semantic.set(key, { kind: 'renewed', actor: caller.agent_id, reason: 'lease_renewed_holder_write' });
     }
@@ -1269,6 +1293,23 @@ async function applyClaim(task, agentId, caller, nowMs, { renew = false, leaseMs
         status: 409,
       };
     }
+  }
+
+  // (1.5) v3.29.1: re-claiming a card you already hold in an active stage is a
+  // renewal in disguise. Once that lease has lapsed (claim_expires_at <= now,
+  // swept or not) it must not come back to life this way either; the agent
+  // claims the card again once the reaper has returned it to READY.
+  if (
+    !renew &&
+    task.assigned_agent === agentId &&
+    ACTIVE_STATUS_SET.has(task.status) &&
+    leaseLapsedAt(task, nowMs)
+  ) {
+    return {
+      error: `Lease expired at ${task.claim_expires_at}; it can no longer be renewed by re-claiming (claim the card again once it is back in READY)`,
+      status: 409,
+      reason: 'not_lease_holder',
+    };
   }
 
   // (2) dependency gate — only on a fresh claim.
@@ -1557,12 +1598,28 @@ export async function renewLease(id, agentId, { caller = {}, project: projectArg
       return { error: 'Caller is not the lease holder', status: 409, reason: 'not_lease_holder' };
      }
 
+    // v3.29.1: a LAPSED lease (claim_expires_at <= now, swept or not) is not
+    // held by anyone, so a heartbeat cannot revive it - the same rule the bulk
+    // heartbeat has always applied and appendLog applies since v3.29.0. This
+    // binds privileged callers too (legacy single-token holders are privileged):
+    // an operator who wants the card back on an agent uses POST /assign. The
+    // answer is the existing not_lease_holder 409. BLOCKED cards are exempt:
+    // they are never swept, and leaving BLOCKED re-arms the lease anyway.
+    const nowMs = nowFn();
+    if (task.status !== STATUSES.BLOCKED && leaseLapsedAt(task, nowMs)) {
+      return {
+        error: `Lease expired at ${task.claim_expires_at}; it can no longer be renewed (claim the card again once it is back in READY)`,
+        status: 409,
+        reason: 'not_lease_holder',
+      };
+    }
+
        // Shared core in renew mode: extends the lease, no status move, no log.
     const lease = resolveLeaseMs(requestedLease);
     if (!lease.ok) return { error: lease.error, status: lease.status };
     // Pin the window only on an EXPLICIT request: '' arrives as explicit:false and
     // would otherwise write a lease_ms the caller never asked for.
-    return applyClaim(task, agentId, caller, nowFn(), { renew: true, leaseMs: lease.explicit ? lease.ms : null });
+    return applyClaim(task, agentId, caller, nowMs, { renew: true, leaseMs: lease.explicit ? lease.ms : null });
        });
        }
 
