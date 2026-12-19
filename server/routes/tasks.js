@@ -708,7 +708,13 @@ router.post('/:id/logs', asyncHandler(async (req, res) => {
         req.params.id, agentId, message, resolveProjectFromReq(req),
         // v3.22.0: the caller's role + validated harness ride on the entry.
         // v3.29.0: optional holder-declared bounded wait { reason, for_ms }.
-        { ...(guard || {}), caller: req.caller || {}, wait: req.body?.wait },
+        // v3.29.1: optional expected_claim_id guard on the current claim.
+        {
+          ...(guard || {}),
+          caller: req.caller || {},
+          wait: req.body?.wait,
+          expected_claim_id: req.body?.expected_claim_id,
+        },
         );
   if (result.error) {
     if (result.status === 409 && result.details) {
@@ -719,7 +725,7 @@ router.post('/:id/logs', asyncHandler(async (req, res) => {
         status: 409,
          });
      }
-    return res.status(result.status).json({ error: result.error, ...(['outcome_unknown', 'not_lease_holder', 'wait_budget_exhausted'].includes(result.reason) ? { reason: result.reason } : {}) });
+    return res.status(result.status).json({ error: result.error, ...(['outcome_unknown', 'not_lease_holder', 'wait_budget_exhausted', 'claim_id_mismatch'].includes(result.reason) ? { reason: result.reason } : {}) });
        }
   res.status(200).json(store.withStallFields(result.task));
 }));

@@ -22,10 +22,11 @@
 // v3.29.0+ servers bound consecutive waits to KANBAN_MAX_WAIT_MS in total,
 // older servers ignore the field and take the log). It never posts a plain
 // log. A refused wait (400, or 409 wait_budget_exhausted) stops keep-alive for
-// that card; a 409 not_lease_holder is reconciled by reading the card (gone
-// to someone else or reclaimed -> exit 12, lease expired -> exit 11). After
-// --max-wait, or once every held card is stopped, it exits 14, so a wedged
-// agent is still reaped. A reclaim still exits 12.
+// that card; a 409 not_lease_holder or claim_id_mismatch is reconciled by
+// reading the card (gone to someone else or reclaimed -> exit 12, lease expired
+// -> exit 11, newer claim of ours -> retry). After --max-wait, or once every
+// held card is stopped, it exits 14, so a wedged agent is still reaped. A
+// reclaim still exits 12.
 //
 // Since v3.29.0 the stream is RECONNECTED instead of ending the watch: on a
 // connect failure, a closed stream (a board redeploy) or a silent one, it
@@ -209,11 +210,20 @@ function armPing(what = 'no data or ping') {
 // A card whose wait is refused (400, or 409 wait_budget_exhausted) is stopped:
 // no more writes for it. A 409 not_lease_holder is reconciled against the card.
 // ---------------------------------------------------------------------------
-const stopped = new Map(); // id -> why keep-alive stopped for it
+// v3.29.1: a stop belongs to ONE claim of the card, keyed by (id, claim
+// generation). A refusal for claim A (its wait budget spent) says nothing about
+// claim B of the same card (a same-agent /assign, a release + re-claim): once
+// the generation moves on the entry is forgotten and B is kept alive again.
+const stopped = new Map(); // id -> { gen, why } for the claim that refused
 
-function stopCard(id, why) {
-  stopped.set(id, why);
-  say(`keepalive ${id} stopped: ${why}; no further writes for this card`);
+function isStopped(id) {
+  const e = stopped.get(id);
+  return Boolean(e) && isSameClaim(held, id, e.gen);
+}
+
+function stopCard(id, why, gen) {
+  stopped.set(id, { gen, why });
+  say(`keepalive ${id} stopped: ${why}; no further writes for this claim of the card`);
   heldChanged();
 }
 
@@ -225,9 +235,15 @@ function stopCard(id, why) {
  */
 function heldChanged() {
   if (finished || !opts.keepalive || !held) return;
-  for (const id of [...stopped.keys()]) if (!held.has(id)) stopped.delete(id);
-  if (held.size > 0 && [...held.keys()].every((k) => stopped.has(k))) {
-    finish(EXIT.KEEPALIVE_EXPIRED, `keepalive stopped: every held card refused a wait (${[...stopped.entries()].map(([k, v]) => `${k}: ${v}`).join('; ')}); writes stopped`);
+  // Forget stops for cards that left custody OR whose claim changed.
+  for (const id of [...stopped.keys()]) {
+    if (!isStopped(id)) {
+      stopped.delete(id);
+      if (held.has(id)) lastKeepaliveMs.delete(id);
+    }
+  }
+  if (held.size > 0 && [...held.keys()].every((k) => isStopped(k))) {
+    finish(EXIT.KEEPALIVE_EXPIRED, `keepalive stopped: every held card refused a wait (${[...stopped.entries()].map(([k, v]) => `${k}: ${v.why}`).join('; ')}); writes stopped`);
   }
 }
 
@@ -317,7 +333,7 @@ async function reconcile(id, project, claim) {
 async function keepAlive(id, why) {
   if (!opts.keepalive || finished) return;
   if (Date.now() >= maxWaitEndMs) return expire();
-  if (inflight.has(id) || stopped.has(id)) return;
+  if (inflight.has(id) || isStopped(id)) return;
   const last = lastKeepaliveMs.get(id);
   if (last !== undefined && Date.now() - last < THROTTLE_MS) return;
   const forMs = Math.floor(maxWaitEndMs - Date.now());
@@ -326,16 +342,17 @@ async function keepAlive(id, why) {
   lastKeepaliveMs.set(id, Date.now());
   keepaliveSeq += 1;
   const n = keepaliveSeq;
+  const dispatched = held?.get(id);
   const body = {
     agent_id: opts.agentId,
     message: keepaliveMessage(opts.waitReason, n, why),
     wait: { reason: opts.waitReason, for_ms: forMs },
+    ...(dispatched?.claim_id ? { expected_claim_id: dispatched.claim_id } : {}),
   };
-  const project = held?.get(id)?.project || opts.project;
+  const project = dispatched?.project || opts.project;
   // v3.29.1: the claim this write is for. Every answer is checked against it,
   // so a delayed response cannot update (or stop, or reconcile) a NEWER claim
   // of the same card that the stream installed while the request was in flight.
-  const dispatched = held?.get(id);
   const claim = {
     gen: dispatched?.gen,
     claim_id: dispatched?.claim_id ?? null,
@@ -364,12 +381,14 @@ async function keepAlive(id, why) {
     if (res.status === 400) {
       const err = await readJson(res);
       if (finished || stale()) return;
-      return stopCard(id, `wait refused (HTTP 400${err?.error ? `: ${err.error}` : ''})`);
+      return stopCard(id, `wait refused (HTTP 400${err?.error ? `: ${err.error}` : ''})`, claim.gen);
     }
     if (res.status === 409) {
       const err = await readJson(res);
       if (finished || stale()) return;
-      if (err?.reason === 'wait_budget_exhausted') return stopCard(id, 'wait budget exhausted (HTTP 409 wait_budget_exhausted)');
+      if (err?.reason === 'wait_budget_exhausted') return stopCard(id, 'wait budget exhausted (HTTP 409 wait_budget_exhausted)', claim.gen);
+      // claim_id_mismatch (v3.29.1): the server holds a different claim than
+      // the one this write was for; read the card like a not_lease_holder.
       return await reconcile(id, project, claim);
     }
     if (!res.ok) {
@@ -405,7 +424,7 @@ async function keepAlive(id, why) {
 const THROTTLE_MS = Math.min(TICK_MS, 15_000);
 function throttled(now) {
   const out = new Set(inflight);
-  for (const id of stopped.keys()) out.add(id);
+  for (const id of stopped.keys()) if (isStopped(id)) out.add(id);
   for (const [id, at] of lastKeepaliveMs) if (now - at < THROTTLE_MS) out.add(id);
   return out;
 }
@@ -470,6 +489,9 @@ async function connectOnce() {
           markGapReclaims(prev, list);
           held = next;
           primeEpoch += 1;
+          // A re-prime cannot see a same-agent /assign made during the gap on
+          // a server without claim_id, so stops on such cards are retried once.
+          for (const id of [...stopped.keys()]) if (!held.get(id)?.claim_id) stopped.delete(id);
           outageSinceMs = null;
           attempt = 0;
           say(`${reconnect ? 'reconnected' : 'watching'} project=${opts.project} agent=${opts.agentId}${opts.keepalive ? ' mode=keepalive' : ''} holding=${held.size ? [...held.keys()].join(',') : 'none'}`);

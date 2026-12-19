@@ -308,4 +308,65 @@ describe('v3.29.1: a lapsed lease is never renewed by a holder write', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  // ---- v3.29.1 review round 2 (Codex): expected_claim_id guard on POST /:id/logs ----
+
+  it('POST /:id/logs expected_claim_id: mismatch refused (409 claim_id_mismatch, nothing written), match accepted, absent unchanged', async () => {
+    const c1 = (await held('ll-ecid', 'builder-e')).claim_id;
+    const postLog = (body, agent = 'builder-e') => jsonRequest(baseUrl, '/api/tasks/ll-ecid/logs', {
+      method: 'POST',
+      headers: headers('builder', agent),
+      body: JSON.stringify({ agent_id: agent, ...body }),
+    });
+
+    // Match accepted (plain log and wait log).
+    const okPlain = await postLog({ message: 'step 1', expected_claim_id: c1 });
+    assert.equal(okPlain.response.status, 200);
+    assert.equal(okPlain.body.agent_logs.at(-1).message, 'step 1');
+    const okWait = await postLog({ message: 'waiting', wait: { reason: 'ci', for_ms: 120_000 }, expected_claim_id: c1 });
+    assert.equal(okWait.response.status, 200);
+    assert.ok(okWait.body.waiting_until);
+
+    // Mismatch refused: wrong string, nothing written (version, logs, waiting_until unchanged).
+    const before = store.getTask('ll-ecid');
+    const beforeLen = before.agent_logs.length;
+    const beforeVer = before.version;
+    const beforeWait = before.waiting_until;
+    const bad = await postLog({ message: 'stale write', wait: { reason: 'stale', for_ms: 120_000 }, expected_claim_id: 'wrong-claim-id' });
+    assert.equal(bad.response.status, 409);
+    assert.equal(bad.body.reason, 'claim_id_mismatch');
+    assert.equal(store.getTask('ll-ecid').agent_logs.length, beforeLen, 'nothing written on mismatch');
+    assert.equal(store.getTask('ll-ecid').version, beforeVer, 'version unchanged on mismatch');
+    assert.equal(store.getTask('ll-ecid').waiting_until, beforeWait);
+
+    // After a same-agent /assign, the old claim_id is refused; absent still succeeds; new claim_id succeeds.
+    await store.assignTask('ll-ecid', 'builder-e', { caller: { role: 'admin' } });
+    const c2 = store.getTask('ll-ecid').claim_id;
+    assert.notEqual(c2, c1);
+    const afterAssignLen = store.getTask('ll-ecid').agent_logs.length;
+    const stale = await postLog({ message: 'for old claim', expected_claim_id: c1 });
+    assert.equal(stale.response.status, 409);
+    assert.equal(stale.body.reason, 'claim_id_mismatch');
+    assert.equal(store.getTask('ll-ecid').agent_logs.length, afterAssignLen);
+
+    const absent = await postLog({ message: 'no guard' });
+    assert.equal(absent.response.status, 200);
+    assert.equal(absent.body.agent_logs.at(-1).message, 'no guard');
+
+    const explicitNull = await postLog({ message: 'null guard', expected_claim_id: null });
+    assert.equal(explicitNull.response.status, 200);
+
+    const matchedNew = await postLog({ message: 'for new claim', expected_claim_id: c2 });
+    assert.equal(matchedNew.response.status, 200);
+    assert.equal(matchedNew.body.agent_logs.at(-1).message, 'for new claim');
+
+    // Released card (claim_id: null): sending an expected_claim_id is refused, absent unchanged.
+    await store.assignTask('ll-ecid', null, { caller: { role: 'admin' } });
+    assert.equal(store.getTask('ll-ecid').claim_id, null);
+    const onReleased = await postLog({ message: 'after release', expected_claim_id: c2 });
+    assert.equal(onReleased.response.status, 409);
+    assert.equal(onReleased.body.reason, 'claim_id_mismatch');
+    const plainOnReleased = await postLog({ message: 'plain after release' }, 'observer-1');
+    assert.equal(plainOnReleased.response.status, 200);
+  });
 });
