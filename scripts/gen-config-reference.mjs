@@ -28,6 +28,7 @@ const DESCRIPTIONS = {
   'KANBAN_HOLDER_WRITE_RENEWS_ALL': 'Set falsy to disable renewing all sibling leases on a holder write (default 1)',
   'KANBAN_MAX_CLAIMS_PER_AGENT': 'Cap on active claims one agent may hold at once (0/unset = unlimited; privileged roles exempt)',
   'KANBAN_MAX_LEASE_MS': 'Upper bound for a per-task lease window in ms (default 7200000)',
+  'KANBAN_MAX_WAIT_MS': 'Ceiling on a holder-declared wait (POST /tasks/:id/logs wait.for_ms) in ms; longer requests are clamped, 0 disables declared waits (default 7200000)',
   'KANBAN_MIN_LEASE_MS': 'Lower bound for a per-task lease window in ms (default 60000)',
   'KANBAN_DATA_DIR': 'Directory for named-project JSON data and archives',
   'KANBAN_DATA_FILE': 'Path to the default-project tasks file',

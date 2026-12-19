@@ -342,7 +342,7 @@ v2.8.0 additions: an **optional append-only journal** for `JsonStorage` (`KANBAN
   - `PATCH /:id`: Updates status or task attributes. A transition into an active stage is now dependency-gated like a claim (409 `dependency_unsatisfied` + `unresolved_dependencies`); DONE/BLOCKED/BACKLOG transitions stay ungated.
   - `POST /:id/claim`: Claims task for an agent ID.
   - `POST /:id/heartbeat`: Renews a task lease.
-  - `POST /:id/logs`: Appends structured operational log.
+  - `POST /:id/logs`: Appends structured operational log; since v3.29.0 an optional `wait: {reason, for_ms}` lets the lease holder declare a bounded wait (`waiting_until` / `waiting_reason`, clamped by `KANBAN_MAX_WAIT_MS`) that pushes `stall_deadline_at` out but never the lease.
   - `GET /:id/logs`: Pages a task's logs (`?offset=`/`?limit=`/`?include_spilled=1`), returning `{inline, spilled_count, entries}`.
   - `GET /:id/issues`: Lists issue IDs associated with the task.
   - `POST /:id/issues`: Appends an issue ID to the task.

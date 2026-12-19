@@ -118,17 +118,67 @@ export function stallWindowMsFor(task, { stallMs = getProgressStallMs(), stageSt
 }
 
 /**
+ * v3.29.0 holder-declared bounded wait: the ceiling on `wait.for_ms` in
+ * POST /tasks/:id/logs (KANBAN_MAX_WAIT_MS, default 2 h). A longer request is
+ * clamped, not refused. `0` disables declared waits (any `wait` is refused).
+ */
+export function getMaxWaitMs() {
+  const raw = process.env.KANBAN_MAX_WAIT_MS;
+  if (raw === undefined || raw === '') return 7200000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 7200000;
+}
+
+/** Wait reasons are short labels, not prose. */
+export const MAX_WAIT_REASON_LEN = 200;
+
+/**
+ * Epoch ms of the card's ACTIVE declared wait, or `null`. A wait is active only
+ * while nothing has happened to the card since it was declared: the stored
+ * `waiting_since` must still equal `last_progress_at` (any later write - a
+ * plain log, a PATCH, a claim, an assignment - moves that stamp) and
+ * `waiting_by` must still be the holder (release, reclaim and owner changes
+ * null or replace `assigned_agent`). The write paths also clear the fields
+ * physically (clearWait); this check makes a stale copy harmless anyway.
+ * Expiry is not checked here: a past `waiting_until` simply loses the max().
+ */
+export function activeWaitUntilMs(task) {
+  if (!task || !task.waiting_until || !task.waiting_since || !task.assigned_agent) return null;
+  if (task.waiting_since !== task.last_progress_at) return null;
+  if (task.waiting_by !== task.assigned_agent) return null;
+  const ms = Date.parse(task.waiting_until);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** Remove a declared wait from a candidate card (any non-wait holder write). */
+export function clearWait(candidate) {
+  if (!candidate || typeof candidate !== 'object') return candidate;
+  for (const k of WAIT_FIELDS) {
+    if (k in candidate) candidate[k] = null;
+  }
+  return candidate;
+}
+
+/** The persisted wait fields (waiting_by / waiting_since are bookkeeping). */
+export const WAIT_FIELDS = Object.freeze(['waiting_until', 'waiting_reason', 'waiting_by', 'waiting_since']);
+
+/**
  * Epoch ms at which the stall sweep reclaims this card (`last_progress_at` +
  * its window), or `null` when it is not covered or has no progress stamp.
  * Heartbeats never move it: they renew `claim_expires_at` only, never
- * `last_progress_at`.
+ * `last_progress_at`. v3.29.0: an active holder-declared wait
+ * (activeWaitUntilMs) pushes it out to `waiting_until` when that is later, so
+ * the API's `stall_deadline_at`, the stall_warning sweep and the reaper keep
+ * sharing this one predicate. The lease is NOT affected by a wait.
  */
 export function stallDeadlineMsFor(task, windows) {
   const windowMs = stallWindowMsFor(task, windows);
   if (windowMs === null || !task.last_progress_at) return null;
   const lastProgMs = Date.parse(task.last_progress_at);
   if (Number.isNaN(lastProgMs)) return null;
-  return lastProgMs + windowMs;
+  const normalMs = lastProgMs + windowMs;
+  const waitMs = activeWaitUntilMs(task);
+  return waitMs !== null && waitMs > normalMs ? waitMs : normalMs;
 }
 
 /**
@@ -140,11 +190,19 @@ export function stallDeadlineMsFor(task, windows) {
 export function withStallFields(task) {
   if (!task || typeof task !== 'object') return task;
   const deadlineMs = stallDeadlineMsFor(task);
-  return {
+  const waitMs = activeWaitUntilMs(task);
+  const out = {
     ...task,
     stall_deadline_at: deadlineMs === null ? null : isoFromMs(deadlineMs),
     stall_window_ms: deadlineMs === null ? null : stallWindowMsFor(task),
+    // v3.29.0: the declared wait, as the API sees it. Always present; null
+    // unless the wait is still active (a stale stored copy reads as null).
+    waiting_until: waitMs === null ? null : isoFromMs(waitMs),
+    waiting_reason: waitMs === null ? null : (task.waiting_reason ?? null),
   };
+  delete out.waiting_by;
+  delete out.waiting_since;
+  return out;
 }
 
 export function withStallFieldsAll(list) {
@@ -165,7 +223,7 @@ export function withStallFieldsAll(list) {
 // forgets it, so a card already past 80% may warn once more after a reboot.
 // ---------------------------------------------------------------------------
 export const STALL_WARNING_FRACTION = 0.8;
-const stallWarned = new Map(); // compositeKey -> last_progress_at warned for
+const stallWarned = new Map(); // compositeKey -> `${last_progress_at}|${active waiting_until}` warned for
 
 /** Test hook: forget which cards have been warned. */
 export function resetStallWarnings() {
@@ -188,10 +246,13 @@ function sweepStallWarnings(nowMs, windows) {
     if (warnAtMs === null) continue;
     const key = compositeKey(t.project, t.id);
     covered.add(key);
-    if (stallWarned.get(key) === t.last_progress_at) continue;
+    // v3.29.0: keyed by progress AND the active wait, so declaring (or
+    // extending) a wait re-arms the warning for the new deadline.
+    const armKey = `${t.last_progress_at}|${activeWaitUntilMs(t) ?? ''}`;
+    if (stallWarned.get(key) === armKey) continue;
     // Past the deadline the reclaim itself is the signal (it ran just before).
     if (nowMs < warnAtMs || nowMs >= stallDeadlineMsFor(t, windows)) continue;
-    stallWarned.set(key, t.last_progress_at);
+    stallWarned.set(key, armKey);
     emitTaskSignal({ kind: 'stall_warning', task: t, actor: 'system', reason: 'stall_warning', ts: nowMs });
     warned.push(key);
   }
@@ -424,6 +485,7 @@ export function isoFromMs(ms) {
     candidate.assigned_agent = null;
     candidate.claim_expires_at = null;
     candidate.claim_lease_ms = null;
+    clearWait(candidate);
     candidate.reclaim_count = (Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0) + 1;
     candidate.updated = isoFromMs(nowMs);
     candidate.version = nextVersionFor(task);

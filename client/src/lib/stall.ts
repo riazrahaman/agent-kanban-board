@@ -87,3 +87,27 @@ export function reclaimBadge(task: { reclaim_count?: number | null }): { label: 
   if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return null
   return { label: `reclaimed ×${Math.floor(n)}`, title: `reclaimed by ${STALL_RECLAIM_REASON}` }
 }
+
+/**
+ * v3.29.0: the holder-declared wait chip, "waiting: CI · until 14:05", or null
+ * when the card carries no wait or it has already ended. The server sends
+ * `waiting_until` (ISO-8601) and `waiting_reason` (escaped prose; withheld from
+ * summary readers, in which case the chip reads "waiting · until 14:05").
+ * `decode` turns the stored, escaped reason back into display text.
+ */
+export function waitChip(
+  task: { waiting_until?: string | null; waiting_reason?: string | null },
+  nowMs: number,
+  decode: (s: string) => string = (s) => s,
+): { label: string; title: string } | null {
+  const raw = task.waiting_until
+  if (typeof raw !== 'string' || raw === '') return null
+  const until = Date.parse(raw)
+  if (Number.isNaN(until) || until <= nowMs) return null
+  const d = new Date(until)
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const reason = typeof task.waiting_reason === 'string' && task.waiting_reason.trim() !== '' ? decode(task.waiting_reason) : ''
+  const label = reason ? `waiting: ${reason} · until ${hhmm}` : `waiting · until ${hhmm}`
+  const title = `The holder declared a bounded wait until ${raw}; the stall reaper waits for it, the lease does not`
+  return { label, title }
+}
