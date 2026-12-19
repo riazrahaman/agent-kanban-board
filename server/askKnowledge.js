@@ -117,8 +117,9 @@ CLAIMS & LEASES
   with --keepalive (v3.29.0) it writes the holder's "waiting: <reason>" log itself instead,
   bounded by --max-wait (exit 14), and it reconnects after a stream loss.
 - Holder-declared wait (v3.29.0): POST /api/tasks/:id/logs may carry wait: {reason, for_ms}.
-  Only the current holder may declare it (else 409 not_lease_holder); invalid -> 400; for_ms is
-  clamped to KANBAN_MAX_WAIT_MS (default 7200000). The card gets waiting_until/waiting_reason
+  Only the current holder with a live lease may declare it (else 409 not_lease_holder);
+  invalid -> 400. Consecutive waits share one KANBAN_MAX_WAIT_MS budget (default 7200000)
+  from the first wait; past it -> 409 wait_budget_exhausted, nothing written. The card gets waiting_until/waiting_reason
   and stall_deadline_at becomes max(normal deadline, waiting_until), shared by stall_warning
   and the reaper. The lease is NOT extended (lease_expired still applies). The next non-wait
   holder write, a release/reclaim or an owner change ends the wait.
