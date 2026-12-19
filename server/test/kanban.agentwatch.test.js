@@ -18,6 +18,7 @@ import {
   decideTick,
   initialHeld,
   isHeldBy,
+  isSameClaim,
   keepaliveMessage,
   markGapReclaims,
   nearestDeadlineMs,
@@ -442,7 +443,8 @@ async function fakeBoard({ tasks = [], onStream, onLog, onGet, eventsStatus = 20
       for await (const c of req) raw += c;
       const entry = { id: decodeURIComponent(m[1]), headers: req.headers, body: JSON.parse(raw), project: url.searchParams.get('project') };
       state.logs.push(entry);
-      const [status, body] = onLog ? onLog(entry, state) : [200, {}];
+      // v3.29.1: onLog may return a promise, to hold a response back.
+      const [status, body] = onLog ? await onLog(entry, state) : [200, {}];
       res.writeHead(status, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(body));
     }
@@ -794,6 +796,93 @@ describe('agent-watch: review round 2', () => {
       assert.equal(r.code, EXIT.STOPPED, r.out);
       const seqs = board.state.logs.map((l) => Number(l.body.message.match(/keep-alive #(\d+)/)[1]));
       assert.equal(new Set(seqs).size, seqs.length, `unique: ${seqs.join(',')}`);
+    } finally { await board.close(); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v3.29.1 (Codex follow-up agent-watch-stale-response-generation): a keep-alive
+// response that arrives after the card's claim was replaced by a newer one
+// (released and re-claimed, or reclaimed) must not touch the newer claim.
+// ---------------------------------------------------------------------------
+
+describe('agent-watch: stale keep-alive responses are discarded by claim generation', () => {
+  const near = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 60000).toISOString(), ...over });
+  const far = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString(), ...over });
+  const KA = ['--keepalive', '--wait-reason', 'gates'];
+  const env = { KANBAN_TOKEN: 'tok-stale-generation' };
+  const sse = (kind, task) => `event: task.${kind}\ndata: ${JSON.stringify({ kind, task })}\n\n`;
+
+  it('a record keeps its generation while the same claim continues, and gets a new one for a new claim', () => {
+    const held = initialHeld([card({ reclaim_count: 0 })], 'builder-1');
+    const g0 = held.get('c1').gen;
+    assert.ok(Number.isInteger(g0));
+    assert.ok(isSameClaim(held, 'c1', g0));
+    decideFrame(frame('updated', card({ reclaim_count: 0, status: 'IN_REVIEW', claim_expires_at: iso(20 * 60000) })), held, opts);
+    assert.equal(held.get('c1').gen, g0, 'a renewal / handoff within the claim keeps it');
+    decideFrame(frame('updated', card({ status: 'READY', assigned_agent: null })), held, opts);
+    assert.equal(isSameClaim(held, 'c1', g0), false, 'left custody');
+    decideFrame(frame('claimed', card({ reclaim_count: 0 })), held, opts);
+    const g1 = held.get('c1').gen;
+    assert.notEqual(g1, g0, 're-claimed: a new generation even with the same reclaim_count');
+    assert.equal(isSameClaim(held, 'c1', g0), false);
+    decideFrame(frame('updated', card({ reclaim_count: 1 })), held, opts);
+    assert.notEqual(held.get('c1').gen, g1, 'a moved reclaim_count is a new claim');
+    // A re-prime carries the generation of a claim that is still the same one.
+    const g2 = held.get('c1').gen;
+    const reprimed = initialHeld([card({ reclaim_count: 1 })], 'builder-1', held);
+    assert.equal(reprimed.get('c1').gen, g2);
+    assert.notEqual(initialHeld([card({ reclaim_count: 2 })], 'builder-1', held).get('c1').gen, g2);
+    assert.equal(isSameClaim(held, 'nope', g2), false);
+    assert.equal(isSameClaim(held, 'c1', undefined), false);
+  });
+
+  it('a delayed 409 wait_budget_exhausted for the OLD claim does not stop the newer claim (no exit 14)', async () => {
+    const board = await fakeBoard({
+      tasks: [near()],
+      onStream: (res, _n, st) => { st.res = res; },
+      onLog: (_e, st) => new Promise((resolve) => {
+        if (st.logs.length > 1) return resolve([200, far()]);
+        // While the first keep-alive is in flight the card is released and
+        // re-claimed by this agent (same reclaim_count): a new claim.
+        st.res.write(sse('updated', liveCard({ status: 'READY', assigned_agent: null })));
+        st.res.write(sse('claimed', far()));
+        setTimeout(() => resolve([409, { error: 'Wait budget exhausted', reason: 'wait_budget_exhausted' }]), 300);
+      }),
+    });
+    try {
+      const r = await runWatch(board, KA, { env, until: (out) => /discarding a response for an older claim/.test(out) });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.doesNotMatch(r.out, /k1 stopped/, 'the newer claim keeps its keep-alive');
+      assert.doesNotMatch(r.out, /every held card refused a wait/);
+    } finally { await board.close(); }
+  });
+
+  it('a delayed 200 for the OLD claim does not overwrite the newer claim\'s deadlines', async () => {
+    const board = await fakeBoard({
+      tasks: [near()],
+      onStream: (res, _n, st) => {
+        st.res = res;
+        // Once the stale answer has been discarded, release the card so
+        // --until-free ends the run on its own.
+        st.finishLater = () => setTimeout(() => res.write(sse('updated', liveCard({ status: 'DONE' }))), 800);
+      },
+      onLog: (_e, st) => new Promise((resolve) => {
+        if (st.logs.length > 1) return resolve([200, far({ reclaim_count: 1 })]);
+        // A newer claim without leaving custody: reclaim_count moved (the
+        // card was reclaimed and re-claimed while the request was in flight).
+        st.res.write(sse('updated', far({ reclaim_count: 1 })));
+        // The stale body still carries the OLD, near deadline: applied to the
+        // new claim, it would trigger another keep-alive within a tick.
+        setTimeout(() => { resolve([200, near()]); st.finishLater(); }, 300);
+      }),
+    });
+    try {
+      const r = await runWatch(board, [...KA, '--until-free'], { env });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.match(r.out, /^keepalive k1 #1: discarding a response for an older claim/m);
+      assert.match(r.out, /^free: no cards held/m);
+      assert.equal(board.state.logs.length, 1, 'no second keep-alive driven by the stale deadline');
     } finally { await board.close(); }
   });
 });
