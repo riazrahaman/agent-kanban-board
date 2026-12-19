@@ -36,8 +36,34 @@ export function isHeldBy(task, agentId) {
   return norm(task.assigned_agent) !== '' && norm(task.assigned_agent) === norm(agentId);
 }
 
-/** A held-card record: only the fields the decisions need. */
-function record(task) {
+// v3.29.1: a claim GENERATION per held record. The server carries no claim
+// start stamp, so the watcher numbers claims itself: a record keeps its
+// predecessor's `gen` while the same claim continues (the card stayed held and
+// its reclaim_count did not move) and gets a fresh one when the card enters
+// custody or its reclaim_count changes. A keep-alive captures `gen` at
+// dispatch; a response that arrives after the generation moved on belongs to
+// an older claim and must not touch the newer one (isSameClaim).
+let genSeq = 0;
+function claimGen(task, prev) {
+  const count = Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0;
+  if (prev && Number.isInteger(prev.gen) && (prev.reclaim_count ?? 0) === count) return prev.gen;
+  genSeq += 1;
+  return genSeq;
+}
+
+/**
+ * Does the held record for `id` still belong to the claim generation `gen`
+ * captured when a request was dispatched? False once the card left custody or
+ * a newer claim replaced it.
+ */
+export function isSameClaim(held, id, gen) {
+  const rec = held?.get(String(id));
+  return Boolean(rec) && Number.isInteger(gen) && rec.gen === gen;
+}
+
+/** A held-card record: only the fields the decisions need. `prev` is the
+ * record it replaces (same card), if any, to carry the claim generation. */
+function record(task, prev = null) {
   return {
     id: String(task.id),
     project: task.project ?? null,
@@ -49,14 +75,16 @@ function record(task) {
     stall_deadline_at: task.stall_deadline_at ?? null,
     stall_window_ms: Number.isFinite(task.stall_window_ms) ? task.stall_window_ms : null,
     reclaim_count: Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0,
+    gen: claimGen(task, prev),
   };
 }
 
-/** Build the initial held map (id -> record) from a GET /tasks list. */
-export function initialHeld(tasks, agentId) {
+/** Build the initial held map (id -> record) from a GET /tasks list. On a
+ * re-prime, `prevHeld` carries the claim generation of cards still held. */
+export function initialHeld(tasks, agentId, prevHeld = null) {
   const held = new Map();
   for (const t of Array.isArray(tasks) ? tasks : []) {
-    if (isHeldBy(t, agentId)) held.set(String(t.id), record(t));
+    if (isHeldBy(t, agentId)) held.set(String(t.id), record(t, prevHeld?.get(String(t.id)) ?? null));
   }
   return held;
 }
@@ -132,14 +160,14 @@ export function decideFrame({ event, data }, held, { agentId, nowMs = Date.now()
     return freeCheck(held, untilFree);
   }
   if ((kind === 'stall_warning' || kind === 'lease_warning') && heldNow) {
-    held.set(id, record(task));
+    held.set(id, record(task, held.get(id)));
     // --keepalive: answer the warning with a holder write instead of waking.
     if (keepaliveMode) return keepalive(id, kind, task.project);
     return wake(kind === 'stall_warning' ? EXIT.STALL_WARNING : EXIT.LEASE_WARNING, kind, id, describe(task, nowMs));
   }
 
   if (GONE_KINDS.has(kind) || !heldNow) held.delete(id);
-  else held.set(id, record(task));
+  else held.set(id, record(task, held.get(id)));
   return freeCheck(held, untilFree);
 }
 

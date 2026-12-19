@@ -74,6 +74,7 @@ import {
   fmtLeft,
   initialHeld,
   isHeldBy,
+  isSameClaim,
   keepaliveMessage,
   markGapReclaims,
   parseArgs,
@@ -239,8 +240,17 @@ async function readJson(res) {
 }
 
 // A 409 on a keep-alive can arrive before the reclaim frame (or during a
-// stream gap). Read the card and decide instead of guessing.
-async function reconcile(id, project) {
+// stream gap). Read the card and decide instead of guessing. `claim` is the
+// generation + reclaim_count snapshot taken when the keep-alive was dispatched:
+// if a newer claim has replaced it by the time an answer lands, the answer is
+// about the old claim and is discarded (v3.29.1).
+async function reconcile(id, project, claim) {
+  const stale = () => {
+    if (isSameClaim(held, id, claim.gen)) return false;
+    say(`keepalive ${id}: discarding a reconcile for an older claim (generation ${claim.gen})`);
+    lastKeepaliveMs.delete(id);
+    return true;
+  };
   let res;
   try {
     res = await fetch(`${opts.url}/tasks/${encodeURIComponent(id)}?project=${encodeURIComponent(project)}`, {
@@ -255,6 +265,7 @@ async function reconcile(id, project) {
   }
   if (finished) return;
   if (res.status === 401 || res.status === 403) return finish(EXIT.STREAM_LOST, `stream lost: reading ${id} refused (HTTP ${res.status})`);
+  if (stale()) return;
   if (res.status === 404) return dropCard(id, 'card no longer exists (HTTP 404)');
   if (!res.ok) {
     say(`keepalive ${id} refused (409); reading the card answered HTTP ${res.status}; retrying`);
@@ -262,8 +273,9 @@ async function reconcile(id, project) {
     return;
   }
   const task = await readJson(res);
+  if (finished || stale()) return;
   const rec = held?.get(id);
-  const before = rec?.reclaim_count ?? 0;
+  const before = claim.reclaim_count;
   const count = Number.isInteger(task?.reclaim_count) ? task.reclaim_count : before;
   // A higher reclaim_count is a reclaim even if this agent holds the card
   // again (re-claimed since): the old claim, and possibly its work, is gone.
@@ -308,6 +320,17 @@ async function keepAlive(id, why) {
     wait: { reason: opts.waitReason, for_ms: forMs },
   };
   const project = held?.get(id)?.project || opts.project;
+  // v3.29.1: the claim this write is for. Every answer is checked against it,
+  // so a delayed response cannot update (or stop, or reconcile) a NEWER claim
+  // of the same card that the stream installed while the request was in flight.
+  const dispatched = held?.get(id);
+  const claim = { gen: dispatched?.gen, reclaim_count: dispatched?.reclaim_count ?? 0 };
+  const stale = () => {
+    if (isSameClaim(held, id, claim.gen)) return false;
+    say(`keepalive ${id} #${n}: discarding a response for an older claim (generation ${claim.gen})`);
+    lastKeepaliveMs.delete(id);
+    return true;
+  };
   try {
     const res = await fetch(`${opts.url}/tasks/${encodeURIComponent(id)}/logs?project=${encodeURIComponent(project)}`, {
       method: 'POST',
@@ -319,15 +342,18 @@ async function keepAlive(id, why) {
     if (res.status === 401 || res.status === 403) {
       return finish(EXIT.STREAM_LOST, `stream lost: keep-alive for ${id} refused (HTTP ${res.status})`);
     }
+    if (stale()) return;
     if (res.status === 404) return dropCard(id, 'card no longer exists (HTTP 404)');
     if (res.status === 400) {
       const err = await readJson(res);
+      if (finished || stale()) return;
       return stopCard(id, `wait refused (HTTP 400${err?.error ? `: ${err.error}` : ''})`);
     }
     if (res.status === 409) {
       const err = await readJson(res);
+      if (finished || stale()) return;
       if (err?.reason === 'wait_budget_exhausted') return stopCard(id, 'wait budget exhausted (HTTP 409 wait_budget_exhausted)');
-      return await reconcile(id, project);
+      return await reconcile(id, project, claim);
     }
     if (!res.ok) {
       say(`keepalive ${id} failed: HTTP ${res.status}; retrying`);
@@ -336,6 +362,7 @@ async function keepAlive(id, why) {
     }
     keepaliveCount += 1;
     const task = await readJson(res);
+    if (finished || stale()) return;
     if (task && held?.has(id)) {
       const rec = held.get(id);
       if (task.stall_deadline_at !== undefined) rec.stall_deadline_at = task.stall_deadline_at;
@@ -420,7 +447,7 @@ async function connectOnce() {
           let list = [];
           try { list = JSON.parse(frame.data); } catch { /* keep empty */ }
           const prev = held;
-          const next = initialHeld(list, opts.agentId);
+          const next = initialHeld(list, opts.agentId, prev);
           const reconnect = prev !== null;
           const gapFrom = reconnect ? gapStartMs : null;
           markGapReclaims(prev, list);
