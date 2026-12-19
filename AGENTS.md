@@ -117,7 +117,14 @@ credential may also bind `agent_id`, and that bound identity wins over
   a reclaim uses (SSE `task.stall_warning`, the Telegram notifier, webhooks,
   audit) but NOT a mutation - no snapshot notify, no serial bump, no card
   write. Dedupe is in-memory, keyed by `last_progress_at`, so progress re-arms
-  it and a heartbeat does not.
+  it and a heartbeat does not. Its lease twin, `lease_warning`, fires the same
+  way at 80% of a held card's lease window (`claim_lease_ms`, else
+  `KANBAN_CLAIM_TTL_MS`), keyed by `claim_expires_at`, so a renewal re-arms it
+  and progress logged by a different agent id (which does not renew the
+  holder's lease) does not. `scripts/agent-watch.mjs` (pure decisions in
+  `scripts/agent-watch-core.mjs`, tested by `kanban.agentwatch.test.js`)
+  follows the SSE stream and exits non-zero on either warning or a reclaim of
+  a card one agent holds, so a terminal with exit notification wakes it.
   Lifecycle (v3+, 8 states, `state-machine.js`):
   `BACKLOG -> READY -> PLANNING -> IN_PROGRESS -> IN_REVIEW -> VALIDATION ->
   READY_TO_SHIP -> DONE` plus `BLOCKED`; only `READY` cards can be claimed, and

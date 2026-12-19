@@ -89,8 +89,8 @@ function deliverEvent(event) {
 }
 
 /**
- * Emit a semantic event about a task that did NOT change (today only the
- * reaper's `stall_warning`). It travels the same channel as a reclaim (diff
+ * Emit a semantic event about a task that did NOT change (today the reaper's
+ * `stall_warning` and `lease_warning`). It travels the same channel as a reclaim (diff
  * listeners: SSE `task.<kind>`, the Telegram notifier, webhooks; plus the audit
  * bus) but is deliberately NOT a mutation: no snapshot listeners, no
  * mutation-serial bump, and the diff baseline (prevTaskMap) is untouched.

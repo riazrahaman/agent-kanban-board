@@ -203,6 +203,69 @@ function sweepStallWarnings(nowMs, windows) {
   return warned;
 }
 
+// ---------------------------------------------------------------------------
+// lease_warning: the lease-expiry twin of stall_warning. When a held card
+// reaches LEASE_WARNING_FRACTION of its lease window (claim_lease_ms, else the
+// KANBAN_CLAIM_TTL_MS default) without the lease being renewed, the sweep emits
+// ONE `lease_warning` through the same channel (SSE `task.lease_warning`, the
+// Telegram notifier, webhooks, audit). Like stall_warning it is a SIGNAL: no
+// card write, no version/updated/last_progress_at change.
+//
+// Covered means exactly what the reaper's lease_expired branch covers: an
+// active status other than READY_TO_SHIP, owned and leased. Dedupe is in
+// memory, keyed by card and by the claim_expires_at value warned for, so any
+// renewal (heartbeat, holder write, re-claim) re-arms it for the next window
+// and progress that does not renew the lease (a log by another agent id) does
+// not. A restart forgets it, so a card past 80% may warn once more.
+// ---------------------------------------------------------------------------
+export const LEASE_WARNING_FRACTION = 0.8;
+const leaseWarned = new Map(); // compositeKey -> claim_expires_at warned for
+
+/** Test hook: forget which cards have had a lease warning. */
+export function resetLeaseWarnings() {
+  leaseWarned.clear();
+}
+
+/** Epoch ms at which the card's lease expires, when the lease sweep covers it. */
+export function leaseExpiryMsFor(task) {
+  if (!task || !ACTIVE_STATUS_SET.has(task.status)) return null;
+  if (task.status === STATUSES.READY_TO_SHIP) return null;
+  if (task.assigned_agent === null || task.assigned_agent === undefined) return null;
+  if (task.claim_expires_at === null || task.claim_expires_at === undefined) return null;
+  const expiresMs = Date.parse(task.claim_expires_at);
+  return Number.isNaN(expiresMs) ? null : expiresMs;
+}
+
+/** Epoch ms at which the card's lease_warning becomes due, or null. */
+export function leaseWarningAtMsFor(task) {
+  const expiresMs = leaseExpiryMsFor(task);
+  if (expiresMs === null) return null;
+  const windowMs = leaseWindowFor(task);
+  if (!(windowMs > 0)) return null;
+  return expiresMs - windowMs * (1 - LEASE_WARNING_FRACTION);
+}
+
+function sweepLeaseWarnings(nowMs) {
+  const covered = new Set();
+  const warned = [];
+  for (const t of tasks) {
+    const warnAtMs = leaseWarningAtMsFor(t);
+    if (warnAtMs === null) continue;
+    const key = compositeKey(t.project, t.id);
+    covered.add(key);
+    if (leaseWarned.get(key) === t.claim_expires_at) continue;
+    // At or past expiry the reclaim itself is the signal (it ran just before).
+    if (nowMs < warnAtMs || nowMs >= leaseExpiryMsFor(t)) continue;
+    leaseWarned.set(key, t.claim_expires_at);
+    emitTaskSignal({ kind: 'lease_warning', task: t, actor: 'system', reason: 'lease_warning', ts: nowMs });
+    warned.push(key);
+  }
+  for (const key of leaseWarned.keys()) {
+    if (!covered.has(key)) leaseWarned.delete(key);
+  }
+  return warned;
+}
+
 export function leaseWindowFor(task) {
   return task.claim_lease_ms ?? getClaimTtlMs();
 }
@@ -524,7 +587,8 @@ export function isoFromMs(ms) {
       // After the reclaims, so a card reclaimed in this sweep is no longer
       // covered and cannot also warn.
       const stallWarnings = sweepStallWarnings(nowMs, { stallMs, stageStallMs });
-      return { reclaimed: ids, stall_warnings: stallWarnings, now: nowMs };
+      const leaseWarnings = sweepLeaseWarnings(nowMs);
+      return { reclaimed: ids, stall_warnings: stallWarnings, lease_warnings: leaseWarnings, now: nowMs };
     });
   }
 
