@@ -136,11 +136,21 @@ function fmtUtc(iso) {
   return new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
 }
 
-/** Human "how long ago", coarse (d/h/m/s). */
-function ago(iso, nowMs) {
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return null;
-  const seconds = Math.max(0, Math.round((nowMs - ms) / 1000));
+/**
+ * Human relative time, coarse (d/h/m/s), correct in BOTH directions: a past
+ * time reads "7m ago", a future one "in 7m". (Before v3.29.0 a future time was
+ * clamped to "0s ago", so a live lease in a progress_stalled alert looked as if
+ * it had just ended.) Accepts an ISO string or epoch ms.
+ */
+function ago(when, nowMs) {
+  const ms = typeof when === 'number' ? when : Date.parse(when);
+  if (!Number.isFinite(ms)) return null;
+  const diffS = Math.round((nowMs - ms) / 1000);
+  const span = coarseSpan(Math.abs(diffS));
+  return diffS < 0 ? `in ${span}` : `${span} ago`;
+}
+
+function coarseSpan(seconds) {
   const d = Math.floor(seconds / 86400);
   const h = Math.floor((seconds % 86400) / 3600);
   const m = Math.floor((seconds % 3600) / 60);
@@ -149,7 +159,7 @@ function ago(iso, nowMs) {
   if (h) parts.push(`${h}h`);
   if (m) parts.push(`${m}m`);
   if (!parts.length) parts.push(`${seconds}s`);
-  return `${parts.join(' ')} ago`;
+  return parts.join(' ');
 }
 
 function reasonLabel(reason) {
@@ -205,8 +215,21 @@ export function formatReclaimMessage(event, cfg = notifierConfig(), opts = {}) {
       : null,
   ].filter(Boolean).join(' · ');
 
+  // v3.29.0: when the reaper decided, on the sweep's own clock (event.ts, the
+  // clock the stall_warning formatter prefers), shown against the send time so
+  // a delayed delivery is obvious.
+  const reclaimedMs = Number.isFinite(event.ts) ? event.ts : now;
+  const reclaimedAt = fmtUtc(new Date(reclaimedMs).toISOString());
+  const reclaimedAgo = ago(reclaimedMs, now);
   const leaseEnded = fmtUtc(prev.claim_expires_at);
   const leaseAgo = ago(prev.claim_expires_at, now);
+  // A progress_stalled reclaim can fire on a LIVE lease: then the lease did not
+  // end, it "would have ended" at that time.
+  const leaseMs = Date.parse(prev.claim_expires_at);
+  const leaseLiveAtReclaim = Number.isFinite(leaseMs) && leaseMs > reclaimedMs;
+  const leaseLabel = leaseLiveAtReclaim ? 'Lease would have ended' : 'Lease ended';
+  // The stall clock is last_progress_at; fall back to updated on older cards.
+  const lastActivityIso = prev.last_progress_at || prev.updated;
 
   // BUG-10 (v2.7.0): guarantee the critical rows survive truncation. The header
   // + identity rows (Project, Task, Title) and the critical tail rows (Reason,
@@ -241,12 +264,13 @@ export function formatReclaimMessage(event, cfg = notifierConfig(), opts = {}) {
     '',
     line('Reason', `<b>${htmlEscape(reasonLabel(reason))}</b>`),
     line('Held by', prev.assigned_agent ? safe(prev.assigned_agent) : 'none — active with no owner'),
-    line('Lease ended', leaseEnded ? `${htmlEscape(leaseEnded)}${leaseAgo ? ` (${htmlEscape(leaseAgo)})` : ''}` : null),
+    line('Reclaimed at', reclaimedAt ? `${htmlEscape(reclaimedAt)}${reclaimedAgo ? ` (${htmlEscape(reclaimedAgo)})` : ''}` : null),
+    line(leaseLabel, leaseEnded ? `${htmlEscape(leaseEnded)}${leaseAgo ? ` (${htmlEscape(leaseAgo)})` : ''}` : null),
     line('Lease window', Number.isFinite(prev.claim_lease_ms) ? `${Math.round(prev.claim_lease_ms / 60000)}m` : null),
     line('Last activity', (() => {
-      const at = fmtUtc(prev.updated);
+      const at = fmtUtc(lastActivityIso);
       if (!at) return null;
-      const a = ago(prev.updated, now);
+      const a = ago(lastActivityIso, now);
       return `${htmlEscape(at)}${a ? ` (${htmlEscape(a)})` : ''}`;
     })()),
     line('Created', fmtUtc(task.created_at || prev.created_at)),
@@ -285,7 +309,7 @@ export function formatReclaimMessage(event, cfg = notifierConfig(), opts = {}) {
     // Still over: drop mid rows from the end (least-critical first), but never
     // the Reason/Held by rows (indices 3 and 4 in midRows) — keep at minimum
     // through Held by. Mid rows layout:
-    //   [Work, Branch, '', Reason, Held by, Lease ended, Last activity, Created, Reclaim count]
+    //   [Work, Branch, '', Reason, Held by, Reclaimed at, Lease (would have) ended, Lease window, Last activity, Created, Reclaim count]
     const CRITICAL_MID_FLOOR = 5; // indices 0..4 => Work..Held by (incl. the '' separator + Reason + Held by)
     for (let midCount = midRows.length - 1; midCount >= CRITICAL_MID_FLOOR && text.length > TELEGRAM_TEXT_LIMIT; midCount--) {
       text = buildText(0, midCount);

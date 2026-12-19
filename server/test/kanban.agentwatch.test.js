@@ -3,17 +3,24 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { STATUSES } from '../state-machine.js';
 import { leaseExpiryMsFor, stallWindowMsFor } from '../store/leases.js';
 import {
   EXIT,
   HELD_STATUSES,
+  backoffMs,
   createSseParser,
   decideFrame,
+  decideGap,
+  decideOutage,
   decideTick,
   initialHeld,
   isHeldBy,
+  keepaliveMessage,
+  markGapReclaims,
+  nearestDeadlineMs,
   parseArgs,
 } from '../../scripts/agent-watch-core.mjs';
 
@@ -262,6 +269,12 @@ describe('agent-watch: a board that stalls before sending headers', () => {
             PATH: process.env.PATH,
             KANBAN_URL: `http://127.0.0.1:${port}/api`,
             KANBAN_WATCH_PING_TIMEOUT_MS: '600',
+            // v3.29.0: connect failures are retried; a watcher that never
+            // connects gives up after the startup grace (2 min by default).
+            KANBAN_WATCH_STARTUP_GRACE_MS: '1500',
+            KANBAN_WATCH_BACKOFF_BASE_MS: '100',
+            KANBAN_WATCH_BACKOFF_MAX_MS: '200',
+            KANBAN_WATCH_TICK_MS: '100',
             ...extraEnv,
           },
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -278,11 +291,13 @@ describe('agent-watch: a board that stalls before sending headers', () => {
     }
   }
 
-  it('exits 13 "stream lost" within the watchdog window when /events never answers', async () => {
+  it('retries, then exits 13 "stream lost" after the startup grace when /events never answers', async () => {
     const r = await runAgainstBlackHole({});
     assert.equal(r.code, EXIT.STREAM_LOST);
     assert.match(r.out, /^stream lost: no response from the board/m);
-    assert.ok(r.ms < 5000, `took ${r.ms}ms`);
+    assert.match(r.out, /reconnecting in/, 'it retried before giving up');
+    assert.match(r.out, /never connected; gave up after/);
+    assert.ok(r.ms >= 1400 && r.ms < 6000, `took ${r.ms}ms`);
   });
 
   it('also when the ticket mint hangs first (token set), and the token is never printed', async () => {
@@ -290,6 +305,495 @@ describe('agent-watch: a board that stalls before sending headers', () => {
     assert.equal(r.code, EXIT.STREAM_LOST);
     assert.match(r.out, /^stream lost:/m);
     assert.ok(!r.out.includes('tok-never-print-me'));
-    assert.ok(r.ms < 5000, `took ${r.ms}ms`);
+    assert.ok(r.ms < 6000, `took ${r.ms}ms`);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// v3.29.0: --keepalive and reconnect (card keepalive-and-wait).
+// ---------------------------------------------------------------------------
+
+describe('agent-watch --keepalive: decisions', () => {
+  const ka = { nowMs: NOW, keepalive: true, stallMarginMs: 8 * 60000, marginMs: 2 * 60000 };
+
+  it('keeps alive inside the stall margin, not outside it', () => {
+    const held = initialHeld([card({ stall_deadline_at: iso(9 * 60000), claim_expires_at: iso(60 * 60000) })], 'builder-1');
+    assert.equal(decideTick(held, ka).action, 'continue', '9m left, 8m margin');
+    const d = decideTick(held, { ...ka, nowMs: NOW + 60000 });
+    assert.equal(d.action, 'keepalive');
+    assert.equal(d.id, 'c1');
+    assert.match(d.why, /stall_deadline_in=8m/);
+    // The default (non-keepalive) tick never looks at the stall deadline.
+    assert.equal(decideTick(held, { nowMs: NOW + 60000, marginMs: 2 * 60000 }).action, 'continue');
+  });
+
+  it('keeps alive inside the lease margin too (instead of exit 11)', () => {
+    const held = initialHeld([card({ stall_deadline_at: iso(60 * 60000), claim_expires_at: iso(90000) })], 'builder-1');
+    const d = decideTick(held, ka);
+    assert.equal(d.action, 'keepalive');
+    assert.match(d.why, /lease_expires_in/);
+    assert.equal(decideTick(held, { ...ka, skip: new Set(['c1']) }).action, 'continue', 'a throttled card is skipped');
+  });
+
+  it('a stall_warning / lease_warning frame becomes a keep-alive, a reclaim still exits 12', () => {
+    const held = initialHeld([card()], 'builder-1');
+    const o = { ...opts, keepalive: true };
+    const d = decideFrame(frame('stall_warning', card()), held, o);
+    assert.equal(d.action, 'keepalive');
+    assert.deepEqual(d.targets, [{ id: 'c1', why: 'stall_warning', project: 'kanbann' }]);
+    assert.equal(decideFrame(frame('lease_warning', card()), held, o).action, 'keepalive');
+    const after = card({ status: 'READY', assigned_agent: null });
+    assert.equal(decideFrame(frame('reclaimed', after, { reason: 'progress_stalled' }), held, o).code, EXIT.RECLAIMED);
+  });
+
+  it('a warning missed during a reconnect gap still triggers a keep-alive (from the local deadlines)', () => {
+    // Window 30m, deadline in 4m => the 80% point was 2m ago, inside the gap.
+    const primed = initialHeld([card({ stall_deadline_at: iso(4 * 60000), stall_window_ms: 30 * 60000 })], 'builder-1');
+    const before = initialHeld([card({ stall_deadline_at: iso(4 * 60000), stall_window_ms: 30 * 60000 })], 'builder-1');
+    const gap = { nowMs: NOW, gapStartMs: NOW - 5 * 60000 };
+    assert.equal(decideGap(before, primed, { ...gap, keepalive: true }).action, 'keepalive');
+    const plain = decideGap(before, primed, gap);
+    assert.equal(plain.code, EXIT.STALL_WARNING, 'without --keepalive the missed warning still wakes (exit 10)');
+    assert.match(plain.line, /missed during a stream gap/);
+    // Warning point before the gap: the stream delivered it already.
+    assert.equal(decideGap(before, primed, { nowMs: NOW, gapStartMs: NOW - 60000, keepalive: true }).action, 'continue');
+    // And the tick backstop catches it anyway once inside the margin.
+    assert.equal(decideTick(primed, { nowMs: NOW, keepalive: true, stallMarginMs: 8 * 60000 }).action, 'keepalive');
+  });
+
+  it('a pinned-lease warning missed in the gap is reported too', () => {
+    const primed = initialHeld([card({ stall_deadline_at: iso(60 * 60000), stall_window_ms: 120 * 60000, claim_expires_at: iso(5 * 60000), claim_lease_ms: 60 * 60000 })], 'builder-1');
+    assert.equal(decideGap(null, primed, { nowMs: NOW, gapStartMs: NOW - 10 * 60000 }).code, EXIT.LEASE_WARNING);
+  });
+
+  it('a card reclaimed during the gap exits 12 on re-prime; a plain handoff does not', () => {
+    const before = initialHeld([card({ id: 'a', reclaim_count: 0 }), card({ id: 'b', reclaim_count: 1 })], 'builder-1');
+    const list = [card({ id: 'a', status: 'READY', assigned_agent: null, reclaim_count: 1 }), card({ id: 'b', status: 'IN_REVIEW', assigned_agent: 'reviewer-1', reclaim_count: 1 })];
+    markGapReclaims(before, list);
+    const d = decideGap(before, initialHeld(list, 'builder-1'), { nowMs: NOW, gapStartMs: NOW - 1000 });
+    assert.equal(d.code, EXIT.RECLAIMED);
+    assert.match(d.line, /^reclaimed a during a stream gap/);
+    const onlyB = initialHeld([card({ id: 'b', reclaim_count: 1 })], 'builder-1');
+    markGapReclaims(onlyB, [list[1]]);
+    assert.equal(decideGap(onlyB, new Map(), { nowMs: NOW, gapStartMs: NOW - 1000 }).action, 'continue');
+  });
+
+  it('an outage gives up only at the nearest held deadline minus the guard; never-connected after the grace', () => {
+    const held = initialHeld([card({ stall_deadline_at: iso(10 * 60000), claim_expires_at: iso(30 * 60000) })], 'builder-1');
+    assert.equal(nearestDeadlineMs(held), NOW + 10 * 60000);
+    const o = { outageSinceMs: NOW - 1000, guardMs: 2 * 60000 };
+    assert.equal(decideOutage(held, { ...o, nowMs: NOW }).action, 'continue');
+    assert.equal(decideOutage(held, { ...o, nowMs: NOW + 8 * 60000 - 1 }).action, 'continue');
+    assert.equal(decideOutage(held, { ...o, nowMs: NOW + 8 * 60000 }).code, EXIT.STREAM_LOST);
+    assert.equal(decideOutage(new Map(), { ...o, nowMs: NOW + 99 * 3600000 }).action, 'continue', 'nothing held: retry forever');
+    assert.equal(decideOutage(null, { outageSinceMs: NOW, nowMs: NOW + 119999 }).action, 'continue');
+    assert.equal(decideOutage(null, { outageSinceMs: NOW, nowMs: NOW + 120000 }).code, EXIT.STREAM_LOST);
+    assert.equal(decideOutage(held, { outageSinceMs: null, nowMs: NOW + 99 * 3600000 }).action, 'continue', 'connected');
+  });
+
+  it('backoff is jittered, 1 s doubling to a 30 s cap', () => {
+    assert.equal(backoffMs(0, { rand: () => 1 }), 1000);
+    assert.equal(backoffMs(0, { rand: () => 0 }), 500);
+    assert.equal(backoffMs(3, { rand: () => 1 }), 8000);
+    assert.equal(backoffMs(10, { rand: () => 1 }), 30000);
+    assert.equal(backoffMs(50, { rand: () => 0 }), 15000);
+  });
+
+  it('flags: --keepalive needs --wait-reason and KANBAN_TOKEN; --max-wait defaults to 120; keepalive flags need --keepalive', () => {
+    const env = { KANBAN_TOKEN: 'tok-flags' };
+    const ok = parseArgs(['--project', 'p', '--agent', 'a', '--keepalive', '--wait-reason', 'CI on main'], env);
+    assert.deepEqual(ok.errors, []);
+    assert.equal(ok.opts.maxWaitMin, 120);
+    assert.equal(ok.opts.stallMarginMin, 8);
+    assert.equal(ok.opts.waitReason, 'CI on main');
+    assert.match(parseArgs(['--project', 'p', '--agent', 'a', '--keepalive'], env).errors.join(), /--wait-reason/);
+    assert.match(parseArgs(['--project', 'p', '--agent', 'a', '--keepalive', '--wait-reason', 'x'], {}).errors.join(), /KANBAN_TOKEN/);
+    assert.match(parseArgs(['--project', 'p', '--agent', 'a', '--keepalive', '--wait-reason', 'x', '--max-wait', '0'], env).errors.join(), /--max-wait/);
+    assert.match(parseArgs(['--project', 'p', '--agent', 'a', '--wait-reason', 'x'], env).errors.join(), /only valid with --keepalive/);
+    assert.equal(keepaliveMessage('CI on main', 3, 'stall_warning'), 'waiting: CI on main (agent-watch keep-alive #3, stall_warning)');
+  });
+});
+
+// A scriptable fake board: /auth/stream-ticket, /events (SSE, primed),
+// /tasks/:id/logs. Each /events connection runs `onStream(res, n)`.
+async function fakeBoard({ tasks = [], onStream, onLog, onGet, eventsStatus = 200, mintStatus = 200 } = {}) {
+  const state = { streams: 0, mints: 0, logs: [], gets: [], open: new Set() };
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (req.method === 'POST' && url.pathname === '/api/auth/stream-ticket') {
+      state.mints += 1;
+      res.writeHead(mintStatus, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(mintStatus === 200 ? { ticket: `t${state.mints}` } : { error: 'no' }));
+    }
+    if (url.pathname === '/api/events') {
+      if (eventsStatus !== 200) { res.writeHead(eventsStatus); return res.end(); }
+      state.streams += 1;
+      state.open.add(res);
+      res.on('close', () => state.open.delete(res));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const list = typeof tasks === 'function' ? tasks(state.streams) : tasks;
+      res.write(`event: tasks\ndata: ${JSON.stringify(list)}\n\n`);
+      return onStream ? onStream(res, state.streams, state) : undefined;
+    }
+    const m = url.pathname.match(/^\/api\/tasks\/([^/]+)\/logs$/);
+    if (req.method === 'POST' && m) {
+      let raw = '';
+      for await (const c of req) raw += c;
+      const entry = { id: decodeURIComponent(m[1]), headers: req.headers, body: JSON.parse(raw), project: url.searchParams.get('project') };
+      state.logs.push(entry);
+      const [status, body] = onLog ? onLog(entry, state) : [200, {}];
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(body));
+    }
+    const g = url.pathname.match(/^\/api\/tasks\/([^/]+)$/);
+    if (req.method === 'GET' && g && onGet) {
+      state.gets.push(decodeURIComponent(g[1]));
+      const [status, body] = onGet(decodeURIComponent(g[1]), state);
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(body));
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    state,
+    url: `http://127.0.0.1:${server.address().port}/api`,
+    async close() {
+      for (const r of state.open) r.destroy();
+      server.closeAllConnections?.();
+      await new Promise((r) => server.close(r));
+    },
+  };
+}
+
+const watchScript = fileURLToPath(new URL('../../scripts/agent-watch.mjs', import.meta.url));
+function runWatch(board, args, { env = {}, until, timeoutMs = 10000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [watchScript, '--project', 'kanbann', '--agent', 'builder-1', ...args], {
+      env: {
+        PATH: process.env.PATH,
+        KANBAN_URL: board.url,
+        KANBAN_WATCH_TICK_MS: '50',
+        KANBAN_WATCH_BACKOFF_BASE_MS: '50',
+        KANBAN_WATCH_BACKOFF_MAX_MS: '100',
+        KANBAN_WATCH_PING_TIMEOUT_MS: '3000',
+        ...env,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let killed = false;
+    const onData = (d) => {
+      out += d;
+      // Signal once: a second SIGTERM racing process.exit() would surface as
+      // a signal death (code null) instead of the watcher's exit 0.
+      if (!killed && until && until(out, board.state)) { killed = true; child.kill('SIGTERM'); }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    const killer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`watcher did not exit; output:\n${out}`)); }, timeoutMs);
+    child.on('exit', (code) => { clearTimeout(killer); resolve({ code, out }); });
+  });
+}
+
+const liveCard = (over = {}) => ({
+  id: 'k1', project: 'kanbann', status: 'IN_PROGRESS', assigned_agent: 'builder-1', reclaim_count: 0,
+  claim_expires_at: new Date(Date.now() + 60 * 60000).toISOString(),
+  stall_deadline_at: new Date(Date.now() + 60 * 60000).toISOString(), stall_window_ms: 30 * 60000, ...over,
+});
+
+describe('agent-watch: reconnect and keep-alive against a fake board', () => {
+  it('a closed stream is reopened and re-primed; the watcher stays up (board redeploy)', async () => {
+    const board = await fakeBoard({
+      tasks: [liveCard()],
+      onStream: (res, n) => { if (n === 1) setTimeout(() => res.end(), 100); },
+    });
+    try {
+      const r = await runWatch(board, [], { env: { KANBAN_TOKEN: 'tok-reconnect' }, until: (out) => /reconnected /.test(out) });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.match(r.out, /^watching project=kanbann agent=builder-1 holding=k1$/m);
+      assert.match(r.out, /^stream lost: server closed the stream; reconnecting in/m);
+      assert.match(r.out, /^reconnected project=kanbann agent=builder-1 holding=k1$/m);
+      assert.equal(board.state.streams, 2);
+      assert.equal(board.state.mints, 2, 'a fresh single-use ticket per connection');
+    } finally { await board.close(); }
+  });
+
+  it('--keepalive posts a holder log "waiting: <reason>" with the holder headers and a wait, and never prints the token', async () => {
+    const TOKEN = 'tok-keepalive-never-print';
+    const board = await fakeBoard({
+      tasks: [liveCard({ stall_deadline_at: new Date(Date.now() + 5 * 60000).toISOString() })],
+      onLog: (entry) => [200, liveCard({ stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString(), waiting_until: 'x' })],
+    });
+    try {
+      const r = await runWatch(board, ['--keepalive', '--wait-reason', 'CI on main', '--max-wait', '60'], {
+        env: { KANBAN_TOKEN: TOKEN, KANBAN_AGENT_ROLE: 'builder', KANBAN_AGENT_HARNESS: 'claude-code' },
+        until: (out) => /^keepalive k1 #1/m.test(out),
+      });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.equal(board.state.logs.length, 1, 'one write: the response pushed the deadline out');
+      const [log] = board.state.logs;
+      assert.equal(log.id, 'k1');
+      assert.equal(log.project, 'kanbann');
+      assert.equal(log.headers['x-agent-id'], 'builder-1');
+      assert.equal(log.headers['x-agent-role'], 'builder');
+      assert.equal(log.headers['x-agent-harness'], 'claude-code');
+      assert.equal(log.headers.authorization, `Bearer ${TOKEN}`);
+      assert.equal(log.body.agent_id, 'builder-1');
+      assert.match(log.body.message, /^waiting: CI on main \(agent-watch keep-alive #1/);
+      assert.equal(log.body.wait.reason, 'CI on main');
+      assert.ok(log.body.wait.for_ms > 59 * 60000 && log.body.wait.for_ms <= 60 * 60000, 'bounded by --max-wait');
+      assert.match(r.out, /mode=keepalive/);
+      assert.ok(!r.out.includes(TOKEN), 'token never printed');
+    } finally { await board.close(); }
+  });
+
+  it('a stall_warning on the stream triggers a keep-alive instead of exit 10', async () => {
+    const board = await fakeBoard({
+      tasks: [liveCard()],
+      onStream: (res) => setTimeout(() => res.write(`event: task.stall_warning\ndata: ${JSON.stringify({ kind: 'stall_warning', task: liveCard() })}\n\n`), 100),
+    });
+    try {
+      const r = await runWatch(board, ['--keepalive', '--wait-reason', 'owner review'], {
+        env: { KANBAN_TOKEN: 'tok-fake-board' }, until: (out) => /^keepalive k1 #1 \(stall_warning\)/m.test(out),
+      });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.equal(board.state.logs.length, 1);
+    } finally { await board.close(); }
+  });
+
+  it('--max-wait stops keep-alive writes and exits 14', async () => {
+    // The fake never moves the deadline, so the watcher would write every tick.
+    const near = () => liveCard({ stall_deadline_at: new Date(Date.now() + 60000).toISOString() });
+    const board = await fakeBoard({ tasks: [near()], onLog: () => [200, near()] });
+    try {
+      const r = await runWatch(board, ['--keepalive', '--wait-reason', 'x', '--max-wait', '0.02'], { env: { KANBAN_TOKEN: 'tok-fake-board' } });
+      assert.equal(r.code, EXIT.KEEPALIVE_EXPIRED, r.out);
+      assert.match(r.out, /^keepalive expired: --max-wait 0.02m elapsed after \d+ keep-alive write\(s\); writes stopped, still holding k1$/m);
+      const writes = board.state.logs.length;
+      assert.ok(writes >= 1, 'it kept alive before expiring');
+      await new Promise((r2) => setTimeout(r2, 300));
+      assert.equal(board.state.logs.length, writes, 'no writes after exit');
+    } finally { await board.close(); }
+  });
+
+  it('401 on the stream exits 13 at once, without retrying', async () => {
+    const board = await fakeBoard({ eventsStatus: 401 });
+    try {
+      const r = await runWatch(board, [], {});
+      assert.equal(r.code, EXIT.STREAM_LOST);
+      assert.match(r.out, /^stream lost: \/events answered HTTP 401$/m);
+      assert.doesNotMatch(r.out, /reconnecting/);
+    } finally { await board.close(); }
+  });
+
+  it('a 403 stream-ticket mint also exits 13 without retrying', async () => {
+    const board = await fakeBoard({ mintStatus: 403 });
+    try {
+      const r = await runWatch(board, [], { env: { KANBAN_TOKEN: 'tok-403' } });
+      assert.equal(r.code, EXIT.STREAM_LOST);
+      assert.match(r.out, /stream ticket refused \(HTTP 403\)/);
+      assert.ok(!r.out.includes('tok-403'));
+    } finally { await board.close(); }
+  });
+
+  it('without --keepalive the exit codes are unchanged: 10, 11, 12 from stream frames, no writes', async () => {
+    for (const [kind, code] of [['stall_warning', EXIT.STALL_WARNING], ['lease_warning', EXIT.LEASE_WARNING], ['reclaimed', EXIT.RECLAIMED]]) {
+      const task = kind === 'reclaimed' ? liveCard({ status: 'READY', assigned_agent: null, reclaim_count: 1 }) : liveCard();
+      const board = await fakeBoard({
+        tasks: [liveCard()],
+        onStream: (res) => setTimeout(() => res.write(`event: task.${kind}\ndata: ${JSON.stringify({ kind, task, reason: kind === 'reclaimed' ? 'progress_stalled' : kind })}\n\n`), 100),
+      });
+      try {
+        const r = await runWatch(board, [], { env: { KANBAN_TOKEN: 'tok-fake-board' } });
+        assert.equal(r.code, code, `${kind}: ${r.out}`);
+        assert.match(r.out, new RegExp(`^${kind} k1`, 'm'));
+        assert.equal(board.state.logs.length, 0, 'the default mode never writes');
+      } finally { await board.close(); }
+    }
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Review round 1 (Astra): every eligible card, effective lease window, no
+// plain-log fallback, 409 reconciliation.
+// ---------------------------------------------------------------------------
+
+describe('agent-watch --keepalive: review fixes (decisions)', () => {
+  it('a tick returns EVERY eligible card, skipping throttled ones', () => {
+    const held = initialHeld([
+      card({ id: 'a', stall_deadline_at: iso(60000) }),
+      card({ id: 'b', stall_deadline_at: iso(60 * 60000), claim_expires_at: iso(30000) }),
+      card({ id: 'c', stall_deadline_at: iso(60 * 60000), claim_expires_at: iso(60 * 60000) }),
+    ], 'builder-1');
+    const o = { nowMs: NOW, keepalive: true, stallMarginMs: 8 * 60000, marginMs: 2 * 60000 };
+    const d = decideTick(held, o);
+    assert.deepEqual(d.targets.map((t) => t.id), ['a', 'b']);
+    assert.deepEqual(decideTick(held, { ...o, skip: new Set(['a']) }).targets.map((t) => t.id), ['b']);
+    assert.equal(decideTick(held, { ...o, skip: new Set(['a', 'b']) }).action, 'continue');
+  });
+
+  it('gap recovery keeps alive every card whose warning fell in the gap', () => {
+    const list = [
+      card({ id: 'a', stall_deadline_at: iso(4 * 60000), stall_window_ms: 30 * 60000 }),
+      card({ id: 'b', stall_deadline_at: iso(5 * 60000), stall_window_ms: 30 * 60000 }),
+    ];
+    const d = decideGap(null, initialHeld(list, 'builder-1'), { nowMs: NOW, gapStartMs: NOW - 10 * 60000, keepalive: true });
+    assert.deepEqual(d.targets.map((t) => t.id), ['a', 'b']);
+  });
+
+  it('a missed lease warning on an UNPINNED lease is found via lease_window_ms', () => {
+    const t = card({ stall_deadline_at: iso(60 * 60000), stall_window_ms: 120 * 60000, claim_expires_at: iso(60000), claim_lease_ms: null, lease_window_ms: 10 * 60000 });
+    const primed = initialHeld([t], 'builder-1');
+    assert.equal(decideGap(null, primed, { nowMs: NOW, gapStartMs: NOW - 5 * 60000 }).code, EXIT.LEASE_WARNING);
+    const old = initialHeld([{ ...t, lease_window_ms: undefined }], 'builder-1');
+    assert.equal(decideGap(null, old, { nowMs: NOW, gapStartMs: NOW - 5 * 60000 }).action, 'continue', 'older servers: no window known');
+  });
+
+  it('the backoff sleep removes its abort listener when the timer fires', () => {
+    const src = readFileSync(watchScript, 'utf8');
+    assert.match(src, /removeEventListener\('abort', onAbort\)/);
+  });
+});
+
+describe('agent-watch --keepalive: review fixes (fake board)', () => {
+  const near = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 60000).toISOString(), ...over });
+  const KA = ['--keepalive', '--wait-reason', 'gates'];
+  const env = { KANBAN_TOKEN: 'tok-review-fixes' };
+
+  it('a 400 on the wait stops that card: no plain-log retry; with nothing left to keep it exits 14', async () => {
+    const board = await fakeBoard({ tasks: [near()], onLog: () => [400, { error: 'declared waits are disabled' }] });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.KEEPALIVE_EXPIRED, r.out);
+      assert.match(r.out, /^keepalive k1 stopped: wait refused \(HTTP 400: declared waits are disabled\)/m);
+      assert.match(r.out, /^keepalive stopped: every held card refused a wait/m);
+      assert.equal(board.state.logs.length, 1, 'exactly one attempt, no fallback');
+      assert.ok(board.state.logs.every((l) => l.body.wait), 'every write is a declared wait');
+    } finally { await board.close(); }
+  });
+
+  it('409 wait_budget_exhausted stops only that card; the others keep being kept alive', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ id: 'k1' }), near({ id: 'k2' })],
+      onLog: (e) => (e.id === 'k1'
+        ? [409, { error: 'Wait budget exhausted', reason: 'wait_budget_exhausted' }]
+        : [200, liveCard({ id: 'k2', stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString() })]),
+    });
+    try {
+      const r = await runWatch(board, KA, { env, until: (out) => /k1 stopped/.test(out) && /^keepalive k2 #/m.test(out) });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      assert.equal(board.state.logs.filter((l) => l.id === 'k1').length, 1, 'k1 is not retried');
+      assert.ok(board.state.logs.some((l) => l.id === 'k2'), 'both cards handled in the same tick');
+    } finally { await board.close(); }
+  });
+
+  it('a 409 not_lease_holder that beats the reclaim frame is reconciled by GET: reclaimed -> exit 12', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ reclaim_count: 0 })],
+      onLog: () => [409, { error: 'not holder', reason: 'not_lease_holder' }],
+      onGet: () => [200, liveCard({ status: 'READY', assigned_agent: null, reclaim_count: 1 })],
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.RECLAIMED, r.out);
+      assert.match(r.out, /^reclaimed k1 reclaimed \(seen on a refused keep-alive; reclaim_count 0 -> 1, status=READY, no owner\)/m);
+      assert.deepEqual(board.state.gets, ['k1']);
+    } finally { await board.close(); }
+  });
+
+  it('a 409 not_lease_holder on a card still ours but past its lease exits 11', async () => {
+    const board = await fakeBoard({
+      tasks: [near()],
+      onLog: () => [409, { error: 'not holder', reason: 'not_lease_holder' }],
+      onGet: () => [200, liveCard({ claim_expires_at: new Date(Date.now() - 1000).toISOString() })],
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.LEASE_WARNING, r.out);
+      assert.match(r.out, /^lease_warning k1 lease expired; keep-alive refused/m);
+    } finally { await board.close(); }
+  });
+
+  it('a 409 for a card now held by another agent also exits 12 (not ours), never silently 0', async () => {
+    const board = await fakeBoard({
+      tasks: [near()],
+      onLog: () => [409, { error: 'not holder', reason: 'not_lease_holder' }],
+      onGet: () => [200, liveCard({ status: 'IN_REVIEW', assigned_agent: 'reviewer-1' })],
+    });
+    try {
+      const r = await runWatch(board, [...KA, '--until-free'], { env });
+      assert.equal(r.code, EXIT.RECLAIMED, r.out);
+      assert.match(r.out, /no longer ours .*now held by reviewer-1/);
+    } finally { await board.close(); }
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Review round 2 (Astra): reclaim + same-agent re-claim, all-stopped after a
+// custody change, unique keep-alive sequence numbers.
+// ---------------------------------------------------------------------------
+
+describe('agent-watch: review round 2', () => {
+  const near = (over = {}) => liveCard({ stall_deadline_at: new Date(Date.now() + 60000).toISOString(), ...over });
+  const KA = ['--keepalive', '--wait-reason', 'gates'];
+  const env = { KANBAN_TOKEN: 'tok-review-round-2' };
+
+  it('a card reclaimed and re-claimed by the same agent during a gap still exits 12', () => {
+    const before = initialHeld([card({ reclaim_count: 0 })], 'builder-1');
+    const list = [card({ reclaim_count: 1 })]; // ours again, but reclaimed in between
+    markGapReclaims(before, list);
+    for (const keepalive of [false, true]) {
+      const d = decideGap(before, initialHeld(list, 'builder-1'), { nowMs: NOW, gapStartMs: NOW - 1000, keepalive });
+      assert.equal(d.code, EXIT.RECLAIMED, `keepalive=${keepalive}`);
+      assert.match(d.line, /^reclaimed c1 during a stream gap \(re-claimed by this agent since\)/);
+    }
+  });
+
+  it('a 409 whose GET shows the card ours again but with a higher reclaim_count exits 12', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ reclaim_count: 0 })],
+      onLog: () => [409, { error: 'not holder', reason: 'not_lease_holder' }],
+      onGet: () => [200, liveCard({ reclaim_count: 1 })],
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.RECLAIMED, r.out);
+      assert.match(r.out, /reclaim_count 0 -> 1, status=IN_PROGRESS, re-claimed by this agent since/);
+    } finally { await board.close(); }
+  });
+
+  it('card A refused, then card B leaves custody: the watcher exits 14 instead of idling', async () => {
+    const board = await fakeBoard({
+      tasks: [near({ id: 'k1' }), near({ id: 'k2' })],
+      onLog: (e) => (e.id === 'k1'
+        ? [400, { error: 'declared waits are disabled' }]
+        : [200, liveCard({ id: 'k2', stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString() })]),
+      onStream: (res) => setTimeout(() => res.write(`event: task.updated\ndata: ${JSON.stringify({ kind: 'updated', task: liveCard({ id: 'k2', status: 'DONE' }) })}\n\n`), 600),
+    });
+    try {
+      const r = await runWatch(board, KA, { env });
+      assert.equal(r.code, EXIT.KEEPALIVE_EXPIRED, r.out);
+      assert.match(r.out, /^keepalive k1 stopped:/m);
+      assert.match(r.out, /^keepalive k2 #/m, 'k2 was kept alive first');
+      assert.match(r.out, /^keepalive stopped: every held card refused a wait \(k1: /m);
+    } finally { await board.close(); }
+  });
+
+  it('concurrent keep-alives get distinct sequence numbers', async () => {
+    const pushed = (id) => liveCard({ id, stall_deadline_at: new Date(Date.now() + 90 * 60000).toISOString() });
+    const board = await fakeBoard({
+      tasks: [near({ id: 'k1' }), near({ id: 'k2' }), near({ id: 'k3' })],
+      onLog: (e) => [200, pushed(e.id)],
+    });
+    try {
+      const r = await runWatch(board, KA, { env, until: (_out, st) => st.logs.length >= 3 });
+      assert.equal(r.code, EXIT.STOPPED, r.out);
+      const seqs = board.state.logs.map((l) => Number(l.body.message.match(/keep-alive #(\d+)/)[1]));
+      assert.equal(new Set(seqs).size, seqs.length, `unique: ${seqs.join(',')}`);
+    } finally { await board.close(); }
   });
 });

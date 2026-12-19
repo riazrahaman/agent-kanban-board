@@ -4,14 +4,17 @@
 // The watcher tracks the cards one agent holds and decides, per SSE frame or
 // per clock tick, whether the agent must be woken (the script then exits with a
 // non-zero code and one line), whether it is free (exit 0 under --until-free),
-// or whether to keep watching.
+// or whether to keep watching. v3.29.0: under --keepalive a warning or a card
+// near its deadline yields `{ action: 'keepalive', id }` instead of an exit,
+// and the script writes a holder log ("waiting: <reason>") itself.
 
 export const EXIT = Object.freeze({
   STOPPED: 0, // SIGTERM/SIGINT, or --until-free and nothing is held
   STALL_WARNING: 10,
   LEASE_WARNING: 11,
   RECLAIMED: 12,
-  STREAM_LOST: 13,
+  STREAM_LOST: 13, // 401/403, never connected, or an outage that reached a held deadline
+  KEEPALIVE_EXPIRED: 14, // --keepalive: --max-wait elapsed, keep-alive writes stopped
   USAGE: 64,
 });
 
@@ -40,7 +43,12 @@ function record(task) {
     project: task.project ?? null,
     status: task.status ?? null,
     claim_expires_at: task.claim_expires_at ?? null,
+    claim_lease_ms: Number.isFinite(task.claim_lease_ms) ? task.claim_lease_ms : null,
+    // v3.29.0 servers: the EFFECTIVE window (pinned or the default TTL).
+    lease_window_ms: Number.isFinite(task.lease_window_ms) ? task.lease_window_ms : null,
     stall_deadline_at: task.stall_deadline_at ?? null,
+    stall_window_ms: Number.isFinite(task.stall_window_ms) ? task.stall_window_ms : null,
+    reclaim_count: Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0,
   };
 }
 
@@ -80,6 +88,20 @@ function wake(code, kind, id, detail) {
   return { action: 'exit', code, line: `${kind} ${id}${detail ? ` ${detail}` : ''}` };
 }
 
+function target(id, why, project) {
+  return { id, why, project: project ?? null };
+}
+
+/** A keepalive decision for one or more cards (`targets`; id/why mirror the first). */
+function keepalive(id, why, project) {
+  return keepaliveAll([target(id, why, project)]);
+}
+
+function keepaliveAll(targets) {
+  if (!targets.length) return null;
+  return { action: 'keepalive', id: targets[0].id, why: targets[0].why, project: targets[0].project, targets };
+}
+
 /**
  * Decide on one SSE frame. `event` is the SSE event name (e.g. `task.reclaimed`),
  * `data` the parsed JSON payload. Mutates `held` to follow the agent's cards.
@@ -92,7 +114,7 @@ function wake(code, kind, id, detail) {
  *                          holder, so "held" means: in the held map before it)
  * Everything else only updates the held map (claims, renewals, handoffs, DONE).
  */
-export function decideFrame({ event, data }, held, { agentId, nowMs = Date.now(), untilFree = false } = {}) {
+export function decideFrame({ event, data }, held, { agentId, nowMs = Date.now(), untilFree = false, keepalive: keepaliveMode = false } = {}) {
   if (typeof event !== 'string' || !event.startsWith('task.')) return { action: 'continue' };
   const kind = event.slice('task.'.length);
   const task = data && typeof data === 'object' ? data.task : null;
@@ -111,6 +133,8 @@ export function decideFrame({ event, data }, held, { agentId, nowMs = Date.now()
   }
   if ((kind === 'stall_warning' || kind === 'lease_warning') && heldNow) {
     held.set(id, record(task));
+    // --keepalive: answer the warning with a holder write instead of waking.
+    if (keepaliveMode) return keepalive(id, kind, task.project);
     return wake(kind === 'stall_warning' ? EXIT.STALL_WARNING : EXIT.LEASE_WARNING, kind, id, describe(task, nowMs));
   }
 
@@ -129,8 +153,31 @@ function freeCheck(held, untilFree) {
  * lease is within `marginMs` of expiry (a backstop for a server without
  * lease_warning, or a reaper interval longer than the margin). `marginMs <= 0`
  * disables it. Returns the same shape as decideFrame.
+ *
+ * --keepalive (`keepalive: true`): the check runs on the LOCAL deadlines, so it
+ * also covers a warning the stream never delivered (a reconnect gap, a board
+ * restart). A card within `stallMarginMs` of `stall_deadline_at`, or within
+ * `marginMs` of `claim_expires_at`, yields `{ action: 'keepalive', id }`.
+ * `skip` (a Set of ids) passes over cards whose write is in flight, throttled
+ * or stopped. Every eligible card is returned in `targets`.
  */
-export function decideTick(held, { nowMs = Date.now(), marginMs = 0, untilFree = false } = {}) {
+export function decideTick(held, { nowMs = Date.now(), marginMs = 0, untilFree = false, keepalive: keepaliveMode = false, stallMarginMs = 0, skip = null } = {}) {
+  if (keepaliveMode) {
+    // Every eligible card, not just the first: one card's failing or
+    // throttled write must never starve the others.
+    const targets = [];
+    for (const card of held.values()) {
+      if (skip && skip.has(card.id)) continue; // in flight / just written / stopped
+      const stallMs = Date.parse(card.stall_deadline_at);
+      const leaseMs = Date.parse(card.claim_expires_at);
+      if (stallMarginMs > 0 && !Number.isNaN(stallMs) && stallMs - nowMs <= stallMarginMs) {
+        targets.push(target(card.id, `stall_deadline_in=${fmtLeft(stallMs - nowMs)}`, card.project));
+      } else if (marginMs > 0 && !Number.isNaN(leaseMs) && leaseMs - nowMs <= marginMs) {
+        targets.push(target(card.id, `lease_expires_in=${fmtLeft(leaseMs - nowMs)}`, card.project));
+      }
+    }
+    return keepaliveAll(targets) || freeCheck(held, untilFree);
+  }
   if (marginMs > 0) {
     for (const card of held.values()) {
       const expiresMs = Date.parse(card.claim_expires_at);
@@ -141,6 +188,122 @@ export function decideTick(held, { nowMs = Date.now(), marginMs = 0, untilFree =
     }
   }
   return freeCheck(held, untilFree);
+}
+
+/** The server's warning point: 80% of the window, i.e. deadline - 20%. */
+const WARNING_FRACTION = 0.8;
+
+/**
+ * After a reconnect: compare the held map from before the gap with the freshly
+ * primed one and report what the stream did not deliver while it was down.
+ *   - a card whose reclaim_count went up was reclaimed during the gap, even if
+ *     the agent has re-claimed it since -> exit RECLAIMED (both modes);
+ *   - a card whose stall (or pinned-lease) warning point fell inside the gap
+ *     [gapStartMs, nowMs] -> exit STALL_WARNING / LEASE_WARNING, or under
+ *     --keepalive a keepalive action.
+ * `nextHeld` is the primed map (already filtered to the agent); `prevHeld` may
+ * be null when there was no earlier connection.
+ */
+export function decideGap(prevHeld, nextHeld, { nowMs = Date.now(), gapStartMs = null, keepalive: keepaliveMode = false } = {}) {
+  if (prevHeld) {
+    for (const [id, before] of prevHeld) {
+      // A higher reclaim_count is a reclaim, whoever holds the card now: the
+      // agent may already have re-claimed it during the gap (its work on the
+      // old claim may be lost, so it must be told).
+      if (before.reclaimedSeen) {
+        const again = nextHeld.has(id) ? ' (re-claimed by this agent since)' : '';
+        return wake(EXIT.RECLAIMED, 'reclaimed', id, `during a stream gap${again}${before.project ? ` project=${before.project}` : ''}`);
+      }
+    }
+  }
+  if (gapStartMs === null) return { action: 'continue' };
+  const targets = [];
+  for (const card of nextHeld.values()) {
+    const stallMs = Date.parse(card.stall_deadline_at);
+    if (!Number.isNaN(stallMs) && card.stall_window_ms) {
+      const warnAt = stallMs - card.stall_window_ms * (1 - WARNING_FRACTION);
+      if (warnAt >= gapStartMs && warnAt <= nowMs) {
+        if (!keepaliveMode) return wake(EXIT.STALL_WARNING, 'stall_warning', card.id, `missed during a stream gap stall_deadline_in=${fmtLeft(stallMs - nowMs)}`);
+        targets.push(target(card.id, 'stall_warning (missed during a stream gap)', card.project));
+        continue;
+      }
+    }
+    // The pinned window, else the server's effective window (v3.29.0
+    // lease_window_ms), so an unpinned default-TTL lease is covered too.
+    const leaseWindow = card.claim_lease_ms || card.lease_window_ms;
+    const leaseMs = Date.parse(card.claim_expires_at);
+    if (!Number.isNaN(leaseMs) && leaseWindow) {
+      const warnAt = leaseMs - leaseWindow * (1 - WARNING_FRACTION);
+      if (warnAt >= gapStartMs && warnAt <= nowMs) {
+        if (!keepaliveMode) return wake(EXIT.LEASE_WARNING, 'lease_warning', card.id, `missed during a stream gap lease_expires_in=${fmtLeft(leaseMs - nowMs)}`);
+        targets.push(target(card.id, 'lease_warning (missed during a stream gap)', card.project));
+      }
+    }
+  }
+  return keepaliveAll(targets) || { action: 'continue' };
+}
+
+/**
+ * Mark the cards in `prevHeld` that the primed snapshot shows as reclaimed (a
+ * higher reclaim_count, whether or not the agent holds the card again), so
+ * decideGap can report them. `tasks` is the full primed list (unfiltered).
+ */
+export function markGapReclaims(prevHeld, tasks) {
+  if (!prevHeld) return prevHeld;
+  const byId = new Map((Array.isArray(tasks) ? tasks : []).map((t) => [String(t?.id), t]));
+  for (const [id, before] of prevHeld) {
+    const now = byId.get(id);
+    const count = Number.isInteger(now?.reclaim_count) ? now.reclaim_count : 0;
+    before.reclaimedSeen = Boolean(now) && count > (before.reclaim_count ?? 0);
+  }
+  return prevHeld;
+}
+
+/** Epoch ms of the nearest stall or lease deadline among held cards, or null. */
+export function nearestDeadlineMs(held) {
+  let best = null;
+  for (const card of held.values()) {
+    for (const iso of [card.stall_deadline_at, card.claim_expires_at]) {
+      const ms = Date.parse(iso);
+      if (!Number.isNaN(ms) && (best === null || ms < best)) best = ms;
+    }
+  }
+  return best;
+}
+
+/**
+ * While the stream is down (`outageSinceMs` set): give up with STREAM_LOST once
+ * the outage reaches `guardMs` before the nearest held deadline - the agent has
+ * to act itself from there. Before the first successful prime (`held` null)
+ * nothing is known, so the watcher gives up after `startupGraceMs` instead of
+ * silently protecting nothing. With no held cards it retries indefinitely.
+ */
+export function decideOutage(held, { nowMs = Date.now(), outageSinceMs = null, guardMs = 60000, startupGraceMs = 120000, lastError = 'stream lost' } = {}) {
+  if (outageSinceMs === null) return { action: 'continue' };
+  const forS = Math.round((nowMs - outageSinceMs) / 1000);
+  if (!held) {
+    if (nowMs - outageSinceMs >= startupGraceMs) {
+      return { action: 'exit', code: EXIT.STREAM_LOST, line: `stream lost: ${lastError} (never connected; gave up after ${forS}s of retries)` };
+    }
+    return { action: 'continue' };
+  }
+  const nearest = nearestDeadlineMs(held);
+  if (nearest === null) return { action: 'continue' };
+  if (nowMs >= nearest - guardMs) {
+    return { action: 'exit', code: EXIT.STREAM_LOST, line: `stream lost: ${lastError} (down ${forS}s; a held deadline is ${fmtLeft(nearest - nowMs)} away)` };
+  }
+  return { action: 'continue' };
+}
+
+/** Jittered exponential backoff: 1 s, 2 s, 4 s ... capped at 30 s, each in [d/2, d]. */
+export function backoffMs(attempt, { baseMs = 1000, maxMs = 30000, rand = Math.random } = {}) {
+  const d = Math.min(maxMs, baseMs * 2 ** Math.max(0, Math.min(attempt, 20)));
+  return Math.round(d / 2 + rand() * (d / 2));
+}
+
+/** The keep-alive log line. Always starts with "waiting: <reason>". */
+export function keepaliveMessage(reason, n, why) {
+  return `waiting: ${reason} (agent-watch keep-alive #${n}${why ? `, ${why}` : ''})`;
 }
 
 /**
@@ -186,8 +349,13 @@ export function parseArgs(argv, env = {}) {
     leaseMarginMin: env.KANBAN_WATCH_LEASE_MARGIN_MIN !== undefined && env.KANBAN_WATCH_LEASE_MARGIN_MIN.trim() !== ''
       ? Number(env.KANBAN_WATCH_LEASE_MARGIN_MIN) : 2,
     untilFree: false,
+    keepalive: false,
+    waitReason: '',
+    maxWaitMin: 120,
+    stallMarginMin: 8,
     help: false,
   };
+  const seen = new Set();
   const errors = [];
   const take = (i, name) => {
     const v = argv[i + 1];
@@ -211,6 +379,10 @@ export function parseArgs(argv, env = {}) {
         break;
       }
       case '--until-free': opts.untilFree = true; break;
+      case '--keepalive': opts.keepalive = true; break;
+      case '--wait-reason': { const v = val(); if (v !== null) { opts.waitReason = v.trim(); seen.add(a); } break; }
+      case '--max-wait': { const v = val(); if (v !== null) { opts.maxWaitMin = v.trim() === '' ? NaN : Number(v); seen.add(a); } break; }
+      case '--stall-margin': { const v = val(); if (v !== null) { opts.stallMarginMin = v.trim() === '' ? NaN : Number(v); seen.add(a); } break; }
       case '-h': case '--help': opts.help = true; break;
       case '--token':
         errors.push('--token is not accepted: pass the token in KANBAN_TOKEN');
@@ -223,6 +395,15 @@ export function parseArgs(argv, env = {}) {
     if (!opts.project) errors.push('project is required (--project or KANBAN_PROJECT)');
     if (!opts.agentId) errors.push('agent id is required (--agent or KANBAN_AGENT_ID)');
     if (!Number.isFinite(opts.leaseMarginMin) || opts.leaseMarginMin < 0) errors.push('--lease-margin must be a number of minutes >= 0');
+    if (opts.keepalive) {
+      if (!opts.waitReason) errors.push('--keepalive needs --wait-reason <text> (what the agent is waiting for)');
+      else if (opts.waitReason.length > 200) errors.push('--wait-reason must be at most 200 characters');
+      if (!Number.isFinite(opts.maxWaitMin) || opts.maxWaitMin <= 0) errors.push('--max-wait must be a number of minutes > 0');
+      if (!Number.isFinite(opts.stallMarginMin) || opts.stallMarginMin < 0) errors.push('--stall-margin must be a number of minutes >= 0');
+      if (!env.KANBAN_TOKEN) errors.push('--keepalive writes to the board: set KANBAN_TOKEN');
+    } else {
+      for (const flag of seen) errors.push(`${flag} is only valid with --keepalive`);
+    }
   }
   opts.url = String(opts.url).replace(/\/+$/, '');
   return { opts, errors };

@@ -113,7 +113,16 @@ CLAIMS & LEASES
   window on the same channels (SSE task.lease_warning, Telegram, webhooks, audit). Not a write;
   re-armed only when the lease is renewed (heartbeat, claim, holder write). A log by another
   agent id is progress but does not renew the holder's lease. scripts/agent-watch.mjs follows
-  the SSE stream and exits on stall_warning/lease_warning/reclaimed for one holder's cards.
+  the SSE stream and exits on stall_warning/lease_warning/reclaimed for one holder's cards;
+  with --keepalive (v3.29.0) it writes the holder's "waiting: <reason>" log itself instead,
+  bounded by --max-wait (exit 14), and it reconnects after a stream loss.
+- Holder-declared wait (v3.29.0): POST /api/tasks/:id/logs may carry wait: {reason, for_ms}.
+  Only the current holder with a live lease may declare it (else 409 not_lease_holder);
+  invalid -> 400. Consecutive waits share one KANBAN_MAX_WAIT_MS budget (default 7200000)
+  from the first wait; past it -> 409 wait_budget_exhausted, nothing written. The card gets waiting_until/waiting_reason
+  and stall_deadline_at becomes max(normal deadline, waiting_until), shared by stall_warning
+  and the reaper. The lease is NOT extended (lease_expired still applies). The next non-wait
+  holder write, a release/reclaim or an owner change ends the wait.
 - Lease CUSTODY follows the stage (v3.21.0): on a committed status transition by a
   functional-role caller, assigned_agent + claim_expires_at move to the acting agent when
   their role is the expected worker for the target stage (PLANNING->planner,
