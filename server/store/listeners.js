@@ -116,10 +116,13 @@ function dispatchDiffEvents({ actor = 'user', reason = null, semantic = null } =
     ]));
   const tsMs = Date.now();
 
-  const fire = (key, kind, task, prev, evActor, evReason) => {
+  const fire = (key, kind, task, prev, evActor, evReason, evTs) => {
     deliverEvent({
       kind, task, prev: prev || null, project: task?.project,
-      actor: evActor || actor, reason: evReason ?? reason, ts: tsMs,
+      actor: evActor || actor, reason: evReason ?? reason,
+      // v3.29.0: a semantic override may carry its own decision time (the
+      // reaper's sweep clock); otherwise the dispatch time.
+      ts: Number.isFinite(evTs) ? evTs : tsMs,
     });
   };
 
@@ -130,7 +133,7 @@ function dispatchDiffEvents({ actor = 'user', reason = null, semantic = null } =
     if (!now.has(key)) {
       const sev = semantic && semantic.get(key);
       if (sev) {
-        fire(key, sev.kind, sev.task || prevTask, prevTask, sev.actor, sev.reason);
+        fire(key, sev.kind, sev.task || prevTask, prevTask, sev.actor, sev.reason, sev.ts);
         continue;
         }
       fire(key, 'removed', prevTask, prevTask, actor, reason);
@@ -142,7 +145,7 @@ function dispatchDiffEvents({ actor = 'user', reason = null, semantic = null } =
      // A supplied semantic override wins for this exact task.
     const sev = semantic && semantic.get(key);
     if (sev) {
-      fire(key, sev.kind, task, prevTask, sev.actor, sev.reason);
+      fire(key, sev.kind, task, prevTask, sev.actor, sev.reason, sev.ts);
       continue;
      }
     // Unchanged rows must stay silent: without this, every mutation fanned out

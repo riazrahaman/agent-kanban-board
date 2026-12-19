@@ -717,7 +717,7 @@ router.post('/:id/logs', asyncHandler(async (req, res) => {
         status: 409,
          });
      }
-    return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' || result.reason === 'not_lease_holder' ? { reason: result.reason } : {}) });
+    return res.status(result.status).json({ error: result.error, ...(['outcome_unknown', 'not_lease_holder', 'wait_budget_exhausted'].includes(result.reason) ? { reason: result.reason } : {}) });
        }
   res.status(200).json(store.withStallFields(result.task));
 }));

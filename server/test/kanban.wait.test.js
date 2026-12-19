@@ -107,7 +107,8 @@ describe('declared wait: POST /tasks/:id/logs { wait }', () => {
     assert.equal(claimed.waiting_reason, null);
     const r = await log('w-extend', 'builder-w', { message: 'waiting on CI', wait: { reason: 'CI <run>', for_ms: 300000 } });
     assert.equal(r.response.status, 200);
-    const until = Date.parse(r.body.last_progress_at) + 300000;
+    // Waits run on the store's (injectable) lease clock.
+    const until = clockMs + 300000;
     assert.equal(r.body.waiting_until, new Date(until).toISOString());
     assert.equal(r.body.waiting_reason, 'CI &lt;run&gt;', 'reason is escaped');
     assert.equal(r.body.stall_deadline_at, r.body.waiting_until, 'deadline = max(normal, wait)');
@@ -153,7 +154,7 @@ describe('declared wait: POST /tasks/:id/logs { wait }', () => {
     store.getTask('w-warn').claim_expires_at = new Date(Date.parse(w.body.last_progress_at) + 100 * STALL_MS).toISOString();
     const wl = Date.parse(w.body.last_progress_at);
     const warnAt = store.stallWarningAtMsFor(store.getTask('w-warn'));
-    assert.equal(warnAt, wl + 500000 - STALL_MS * 0.2, 'warning moves to the wait deadline minus 20% of the window');
+    assert.equal(warnAt, clockMs + 500000 - STALL_MS * 0.2, 'warning moves to the wait deadline minus 20% of the window');
     await store.reapExpiredClaims({ now: wl + STALL_MS * 0.8 });
     assert.equal(events.filter((e) => e.kind === 'stall_warning').length, 0, 'no warning at the old 80% point');
     await store.reapExpiredClaims({ now: warnAt });
@@ -187,7 +188,7 @@ describe('declared wait: POST /tasks/:id/logs { wait }', () => {
     await heldCard('w-clamp');
     const r = await log('w-clamp', 'builder-w', { message: 'long', wait: { reason: 'release train', for_ms: 24 * 3600000 } });
     assert.equal(r.response.status, 200);
-    assert.equal(Date.parse(r.body.waiting_until) - Date.parse(r.body.last_progress_at), MAX_WAIT_MS);
+    assert.equal(Date.parse(r.body.waiting_until) - clockMs, MAX_WAIT_MS);
     assert.equal(store.parseWaitDeclaration({ reason: 'x', for_ms: MAX_WAIT_MS + 1 }).wait.clamped, true);
   });
 
@@ -247,6 +248,156 @@ describe('declared wait: POST /tasks/:id/logs { wait }', () => {
     assert.ok(!SUMMARY_TASK_FIELDS.includes('waiting_reason'));
   });
 
+  // ---- review round 1 (Astra): budget, expired holder, masking, storage ----
+
+  async function withClock(ms, fn) {
+    const saved = clockMs;
+    clockMs = ms;
+    try { return await fn(); } finally { clockMs = saved; }
+  }
+
+  it('repeated waits share one budget: clamped to chain start + KANBAN_MAX_WAIT_MS, then refused without progress or renewal', async () => {
+    const T0 = clockMs;
+    await heldCard('w-budget');
+    const first = await log('w-budget', 'builder-w', { message: 'w1', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } });
+    assert.equal(first.body.waiting_until, new Date(T0 + MAX_WAIT_MS).toISOString());
+    const second = await withClock(T0 + MAX_WAIT_MS / 2, () => log('w-budget', 'builder-w', { message: 'w2', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } }));
+    assert.equal(second.response.status, 200);
+    assert.equal(second.body.waiting_until, new Date(T0 + MAX_WAIT_MS).toISOString(), 'clamped to the chain budget, not now + for_ms');
+    const before = structuredClone(store.getTask('w-budget'));
+    const third = await withClock(T0 + MAX_WAIT_MS, () => log('w-budget', 'builder-w', { message: 'w3', wait: { reason: 'ci', for_ms: 1000 } }));
+    assert.equal(third.response.status, 409);
+    assert.equal(third.body.reason, 'wait_budget_exhausted');
+    const after = store.getTask('w-budget');
+    assert.equal(after.version, before.version, 'refused: nothing written');
+    assert.equal(after.last_progress_at, before.last_progress_at, 'not progress');
+    assert.equal(after.claim_expires_at, before.claim_expires_at, 'no lease renewal');
+    assert.equal(after.agent_logs.length, before.agent_logs.length);
+    assert.equal(after.waiting_chain_since, new Date(T0).toISOString(), 'chain start persisted');
+  });
+
+  it('after the budget the reaper reclaims by budget end + stall window at the latest', async () => {
+    const T0 = clockMs;
+    await heldCard('w-budget-reap');
+    await log('w-budget-reap', 'builder-w', { message: 'w1', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } });
+    await withClock(T0 + MAX_WAIT_MS - 1000, () => log('w-budget-reap', 'builder-w', { message: 'w2', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } }));
+    const refused = await withClock(T0 + MAX_WAIT_MS, () => log('w-budget-reap', 'builder-w', { message: 'w3', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } }));
+    assert.equal(refused.body.reason, 'wait_budget_exhausted');
+    await store.reapExpiredClaims({ now: T0 + MAX_WAIT_MS - 2000 });
+    assert.equal(store.getTask('w-budget-reap').status, 'IN_PROGRESS', 'still inside the budget');
+    await store.reapExpiredClaims({ now: T0 + MAX_WAIT_MS + STALL_MS });
+    const t = store.getTask('w-budget-reap');
+    assert.equal(t.status, 'READY');
+    assert.equal(t.agent_logs.at(-1).reason, 'progress_stalled');
+  });
+
+  it('genuine progress (a plain holder log) resets the chain', async () => {
+    const T0 = clockMs;
+    await heldCard('w-chain-reset');
+    await log('w-chain-reset', 'builder-w', { message: 'w1', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } });
+    const plain = await withClock(T0 + MAX_WAIT_MS - 1000, () => log('w-chain-reset', 'builder-w', { message: 'real work' }));
+    assert.equal(plain.response.status, 200);
+    assert.equal(store.getTask('w-chain-reset').waiting_chain_since, null);
+    const again = await withClock(T0 + MAX_WAIT_MS + 1000, () => log('w-chain-reset', 'builder-w', { message: 'w2', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } }));
+    assert.equal(again.response.status, 200, JSON.stringify(again.body));
+    assert.equal(again.body.waiting_until, new Date(T0 + 2 * MAX_WAIT_MS + 1000).toISOString(), 'a fresh full budget');
+  });
+
+  it('an expired holder cannot wait (409) and a plain log from it does not resurrect the lease', async () => {
+    await heldCard('w-expired');
+    const t = store.getTask('w-expired');
+    const dead = new Date(clockMs - 1000).toISOString();
+    t.claim_expires_at = dead;
+    const w = await log('w-expired', 'builder-w', { message: 'w', wait: { reason: 'ci', for_ms: 1000 } });
+    assert.equal(w.response.status, 409);
+    assert.equal(w.body.reason, 'not_lease_holder');
+    const plain = await log('w-expired', 'builder-w', { message: 'still here' });
+    assert.equal(plain.response.status, 200, 'the log itself is still accepted');
+    assert.equal(store.getTask('w-expired').claim_expires_at, dead, 'the dead lease is not renewed');
+    await store.reapExpiredClaims({ now: clockMs });
+    assert.equal(store.getTask('w-expired').status, 'READY');
+    assert.equal(store.getTask('w-expired').agent_logs.at(-1).reason, 'lease_expired');
+  });
+
+  it('the reclaim event carries the sweep time (ts) the reaper decided at', async () => {
+    await heldCard('w-ts');
+    const at = clockMs + 10 * 3600000;
+    events = [];
+    await store.reapExpiredClaims({ now: at });
+    const ev = events.find((e) => e.kind === 'reclaimed' && e.task?.id === 'w-ts');
+    assert.ok(ev, 'reclaimed');
+    assert.equal(ev.ts, at);
+  });
+
+  it('every task body carries the effective lease window (lease_window_ms)', async () => {
+    const c = await heldCard('w-lw');
+    assert.equal(c.lease_window_ms, store.leaseWindowFor(store.getTask('w-lw')));
+    assert.ok(c.lease_window_ms > 0);
+    const ready = await create('w-lw-ready');
+    assert.equal(ready.body.lease_window_ms, null);
+  });
+
+  it('masked readers (KANBAN_MASTER_PASSWORD) get waiting_until but not the reason, on REST and on the SSE prime', async () => {
+    await heldCard('w-masked');
+    await log('w-masked', 'builder-w', { message: 'w', wait: { reason: 'secret release train', for_ms: 300000 } });
+    process.env.KANBAN_MASTER_PASSWORD = 'wait-test-master-password';
+    try {
+      const anon = await jsonRequest(baseUrl, '/api/tasks/w-masked');
+      assert.equal(anon.response.status, 200);
+      assert.equal(anon.body.details_locked, true);
+      assert.equal(typeof anon.body.waiting_until, 'string');
+      assert.ok(!('waiting_reason' in anon.body), 'reason withheld');
+      assert.ok(!('waiting_by' in anon.body) && !('waiting_chain_since' in anon.body));
+      assert.equal(typeof anon.body.lease_window_ms, 'number');
+      const authed = await get('w-masked');
+      assert.equal(authed.body.waiting_reason, 'secret release train', 'token holders still see it');
+
+      const ctl = new AbortController();
+      const res = await fetch(`${baseUrl}/api/events?prime=1`, { signal: ctl.signal });
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      let primed = null;
+      const deadline = Date.now() + 3000;
+      while (!primed && Date.now() < deadline) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const m = buf.match(/event: tasks\ndata: (.*)\n\n/);
+        if (m) primed = JSON.parse(m[1]);
+      }
+      ctl.abort();
+      const card = primed.find((t) => t.id === 'w-masked');
+      assert.equal(typeof card.waiting_until, 'string');
+      assert.ok(!('waiting_reason' in card), 'reason withheld on the stream');
+      assert.ok(!JSON.stringify(primed).includes('secret release train'));
+    } finally {
+      delete process.env.KANBAN_MASTER_PASSWORD;
+    }
+  });
+
+  it('trash restore clears the wait', async () => {
+    await heldCard('w-trash');
+    await log('w-trash', 'builder-w', { message: 'w', wait: { reason: 'ci', for_ms: 300000 } });
+    const admin = { caller: { agent_id: 'wait-admin', role: 'admin' } };
+    assert.equal((await store.deleteTask('w-trash', admin)).status, 200);
+    const res = await store.restoreFromTrash('w-trash', admin);
+    assert.equal(res.status, 200, JSON.stringify(res));
+    const t = store.getTask('w-trash');
+    for (const k of store.WAIT_FIELDS) assert.equal(t[k] ?? null, null, `${k} cleared`);
+  });
+
+  it('is replayed from the JSON journal on reload', async () => {
+    await heldCard('w-journal');
+    const r = await log('w-journal', 'builder-w', { message: 'w', wait: { reason: 'journal', for_ms: 300000 } });
+    const journal = await readFile(path.join(tmpDir, 'tasks.json.journal.jsonl'), 'utf8').catch(() => '');
+    assert.ok(journal.includes('"waiting_until"'), 'the wait went through the journal');
+    await store.loadStore();
+    const t = store.getTask('w-journal');
+    assert.equal(t.waiting_until, r.body.waiting_until);
+    assert.equal(t.waiting_chain_since, new Date(clockMs).toISOString());
+  });
+
   it('persists through the JSON store (reload round-trip)', async () => {
     await heldCard('w-persist');
     const r = await log('w-persist', 'builder-w', { message: 'w', wait: { reason: 'nightly', for_ms: 300000 } });
@@ -265,7 +416,7 @@ describe('declared wait: git-yaml card round-trip', () => {
       const s = new GitYamlStorage(dir, { autoCommit: false, project: 'p' });
       const base = { id: 'g1', title: 'G', round: 1, status: 'IN_PROGRESS', assigned_agent: 'a', claim_expires_at: '2026-12-19T12:00:00.000Z', last_progress_at: '2026-12-19T10:00:00.000Z' };
       assert.equal('waiting_until' in s.serializeCard(base, base.status), false);
-      const waiting = { ...base, waiting_until: '2026-12-19T11:00:00.000Z', waiting_reason: 'ci', waiting_by: 'a', waiting_since: base.last_progress_at };
+      const waiting = { ...base, waiting_until: '2026-12-19T11:00:00.000Z', waiting_reason: 'ci', waiting_by: 'a', waiting_since: base.last_progress_at, waiting_chain_since: '2026-12-19T09:30:00.000Z' };
       await s.saveTask(waiting);
       const files = (await import('node:fs/promises')).readdir;
       const names = await files(dir, { recursive: true });
@@ -273,6 +424,11 @@ describe('declared wait: git-yaml card round-trip', () => {
       assert.ok(yml, `a card file was written (${names.join(',')})`);
       const text = await readFile(path.join(dir, yml), 'utf8');
       for (const k of ['waiting_until', 'waiting_reason', 'waiting_by', 'waiting_since']) assert.match(text, new RegExp(`^${k}:`, 'm'));
+      // And it loads back.
+      const loaded = await new GitYamlStorage(dir, { autoCommit: false, project: 'p' }).load();
+      const back = (Array.isArray(loaded) ? loaded : loaded.tasks || []).find((t) => t.id === 'g1');
+      assert.ok(back, 'card reloaded');
+      for (const k of ['waiting_until', 'waiting_reason', 'waiting_by', 'waiting_since', 'waiting_chain_since']) assert.equal(back[k], waiting[k], `${k} round-trips`);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
