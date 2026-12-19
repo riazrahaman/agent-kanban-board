@@ -1,7 +1,7 @@
 # Agent Kanban Board — User & Operator Manual
 
 **Audience:** AI Swarm Architects, Autonomous Loop Runners, DevOps Engineers, and Human Operators  
-**System:** Agent Kanban Board v3.26.0
+**System:** Agent Kanban Board v3.27.0
 
 ---
 
@@ -145,7 +145,7 @@ When the lease reaper returns a task to `READY` (an idle lease expired, a held t
 |---|---|---|
 | `KANBAN_TELEGRAM_BOT_TOKEN` | *(unset)* | Bot token from **@BotFather**. Required to enable alerts. |
 | `KANBAN_TELEGRAM_CHAT_ID` | *(unset)* | Target chat/group id. A group id is negative (e.g. `-5349084979`). |
-| `KANBAN_NOTIFY_EVENTS` | `lease_expired,orphan_normalized,progress_stalled,stall_warning` | Comma-separated events that alert: the reclaim reasons `lease_expired`, `orphan_normalized`, `progress_stalled`, plus `stall_warning` (the early warning at 80% of a card's stall window, sent once per card per window, before any reclaim). |
+| `KANBAN_NOTIFY_EVENTS` | `lease_expired,orphan_normalized,progress_stalled,stall_warning,lease_warning` | Comma-separated events that alert: the reclaim reasons `lease_expired`, `orphan_normalized`, `progress_stalled`, plus `stall_warning` (the early warning at 80% of a card's stall window, sent once per card per window, before any reclaim) and `lease_warning` (the same at 80% of a held card's lease window, before `lease_expired`). |
 | `KANBAN_NOTIFY_PROJECTS` | *(all)* | Optional comma-separated project allow-list. |
 | `KANBAN_NOTIFY_INCLUDE_DESC` | `true` | Include a truncated (300-char) task description. `false` omits it. |
 | `KANBAN_NOTIFY_MIN_INTERVAL_MS` | `1000` | Minimum gap between alerts; the send queue is serialized so a multi-task sweep cannot trip Telegram's rate limit. |
@@ -259,6 +259,7 @@ question from the page.
 - **Lease custody follows the stage** (v3.21.0): `assigned_agent` is whoever currently holds the card. A legal transition by a role-bound worker moves custody to the expected worker for the target stage (reviewer at `VALIDATION`, tester at `READY_TO_SHIP`, releaser at `DONE`, planner at `PLANNING`, builder at `IN_PROGRESS`/`IN_REVIEW`) with a fresh lease window; rejection and demotion edges release ownership so the card returns to the claimable pool. Privileged repair PATCHes never move the lease, with one exception (v3.24.0): a demotion INTO `READY` always clears `assigned_agent` and the lease, whoever makes it, so the card is claimable by any agent; `DONE` keeps its owner for attribution, and a heartbeat on a `READY` card is refused (`409 not_claimed`).
 - **Stall deadline in the API**: every task body (REST and SSE) carries `stall_deadline_at` (ISO-8601 = `last_progress_at` + the card's stall window) and `stall_window_ms`. Both are set only while the reaper's progress-stall check covers the card (owned and leased, `PLANNING`/`IN_PROGRESS` on `KANBAN_PROGRESS_STALL_MS`, `IN_REVIEW`/`VALIDATION` on `KANBAN_STAGE_STALL_MS`) and are present-but-`null` otherwise. They are derived on read and never stored. Progress (claim, log, PATCH, assignment) moves the deadline; a heartbeat (`POST /api/tasks/:id/heartbeat`, whose response also carries both fields) renews the lease only and never moves it. When the clock reaches `stall_deadline_at` the reaper reclaims the card (`progress_stalled`).
 - **Stall warning** (`stall_warning`): at 80% of a covered card's stall window without progress, the reaper sweep emits one `stall_warning` per card per window on the reclaim's channel: SSE `event: task.stall_warning`, the Telegram notifier (a "Card stalling" message naming the holder and the reclaim time), webhooks and the audit stream. It writes nothing to the card (no version, `updated` or `last_progress_at` change), does not repeat on later sweeps, and re-arms only when progress is made; heartbeats do not re-arm it. The dedupe is in memory, so a restart may re-send one warning for a card already past 80%.
+- **Lease warning** (`lease_warning`): the lease-expiry twin of the stall warning. At 80% of a held card's lease window (`claim_lease_ms`, else `KANBAN_CLAIM_TTL_MS`) without a renewal, the reaper sweep emits one `lease_warning` per card per lease window on the same channels (SSE `event: task.lease_warning`, a "Lease expiring" Telegram message naming the holder and the expiry, webhooks, audit). It covers the cards the `lease_expired` reclaim covers (owned and leased, any active stage except `READY_TO_SHIP`), writes nothing to the card, and re-arms only when the lease is renewed (heartbeat, claim or a write by the holder). A log by a different agent id is progress but does not renew the holder's lease, so it does not re-arm the warning either. The dedupe is in memory, like the stall warning's.
 - **Orphan normalization** (an *ownerless active* task) is only reaped once a grace window has elapsed (`KANBAN_ORPHAN_GRACE_MS`, decoupled, default 5 min), then it alerts; a **lease expiry** alerts at TTL + one sweep (default ≈10–10.5 min). The message's `Reason` line distinguishes them. The grace window exists because entering an active stage with a status-only `PATCH` is a legitimate intermediate state, not a stuck card.
 
 ### 3.2 Client Environment Variables

@@ -20,14 +20,16 @@
  *     to the board, and scrubbed out of any error we log.
  */
 
-import { onDiff, stallDeadlineMsFor, stallWindowMsFor } from './store.js';
+import { onDiff, stallDeadlineMsFor, stallWindowMsFor, leaseExpiryMsFor, leaseWindowFor } from './store.js';
 
 export const DEFAULT_BOARD_URL = 'https://agent-kanban.riazrahaman.com';
 // progress_stalled is the loudest signal of a wedged worker — it belongs in
 // the default alert set (deep-review: previously it was silently swallowed).
 // stall_warning (not a reclaim) is the early signal: the reaper emits it once
 // per task per window at 80% of the stall window, before progress_stalled fires.
-export const DEFAULT_EVENTS = ['lease_expired', 'orphan_normalized', 'progress_stalled', 'stall_warning'];
+// lease_warning is its lease-expiry twin: once per lease window at 80% of the
+// lease, before lease_expired fires.
+export const DEFAULT_EVENTS = ['lease_expired', 'orphan_normalized', 'progress_stalled', 'stall_warning', 'lease_warning'];
 export const TELEGRAM_TEXT_LIMIT = 4096;
 export const DESCRIPTION_LIMIT = 300;
 const SEND_TIMEOUT_MS = 5000;
@@ -355,6 +357,38 @@ export function formatStallWarningMessage(event, cfg = notifierConfig(), opts = 
   return truncate(rows.join('\n'), TELEGRAM_TEXT_LIMIT);
 }
 
+/**
+ * Render the Telegram message for one `lease_warning` event: the holder's lease
+ * is about to lapse (no heartbeat, claim or holder write renewed it).
+ */
+export function formatLeaseWarningMessage(event, cfg = notifierConfig(), opts = {}) {
+  const now = typeof opts.now === 'number' ? opts.now : (Number.isFinite(event.ts) ? event.ts : Date.now());
+  const task = event.task || {};
+  const project = task.project || event.project || '?';
+  const expiresMs = leaseExpiryMsFor(task);
+  const windowMs = expiresMs === null ? null : leaseWindowFor(task);
+  const expiresIso = expiresMs === null ? null : new Date(expiresMs).toISOString();
+  const minutesLeft = expiresMs === null ? null : Math.max(0, Math.round((expiresMs - now) / 60000));
+  const rows = [
+    `\u23f3 <b>Lease expiring: not renewed</b>`,
+    '',
+    line('Project', `<b>${safe(project)}</b>`),
+    line('Task', `<b>${safe(task.id)}</b>`),
+    line('Title', safe(truncate(decodeStored(task.title), 500))),
+    line('Status', safe(task.status)),
+    line('Held by', task.assigned_agent ? safe(task.assigned_agent) : null),
+    line('Lease expires', expiresIso
+      ? `${htmlEscape(fmtUtc(expiresIso))}${minutesLeft !== null ? ` (in ~${minutesLeft}m)` : ''}`
+      : null),
+    line('Lease window', Number.isFinite(windowMs) ? `${Math.round(windowMs / 60000)}m` : null),
+    '',
+    'Only the holder renews its lease: heartbeat, claim or write as the agent id that holds the card.',
+    '',
+    `<b>Board:</b> ${htmlEscape(`${cfg.boardUrl}/?project=${encodeURIComponent(project)}`)}`,
+  ].filter((r) => r !== null);
+  return truncate(rows.join('\n'), TELEGRAM_TEXT_LIMIT);
+}
+
 // ============================================================================
 // Transport
 // ============================================================================
@@ -437,10 +471,11 @@ function createSender(cfg, { fetchImpl, sleep }) {
 export function shouldNotify(event, cfg = notifierConfig()) {
   if (!cfg.enabled) return false;
   if (!event) return false;
-  // A reclaim is filtered by its reason; a stall warning by its own name.
+  // A reclaim is filtered by its reason; a stall/lease warning by its own name.
   let key;
   if (event.kind === 'reclaimed') key = event.reason;
   else if (event.kind === 'stall_warning') key = 'stall_warning';
+  else if (event.kind === 'lease_warning') key = 'lease_warning';
   else return false;
   if (cfg.events && cfg.events.size && !cfg.events.has(key)) return false;
   if (cfg.projects && cfg.projects.size && !cfg.projects.has(event.project)) return false;
@@ -481,9 +516,11 @@ export function startNotifier({
   const unsubscribe = onDiff((event) => {
     try {
       if (!shouldNotify(event, cfg)) return;
-      enqueue(event.kind === 'stall_warning'
-        ? formatStallWarningMessage(event, cfg, { now })
-        : formatReclaimMessage(event, cfg, { now }));
+      let text;
+      if (event.kind === 'stall_warning') text = formatStallWarningMessage(event, cfg, { now });
+      else if (event.kind === 'lease_warning') text = formatLeaseWarningMessage(event, cfg, { now });
+      else text = formatReclaimMessage(event, cfg, { now });
+      enqueue(text);
     } catch (err) {
       console.error('[kanban notify] dispatch failed:', scrub(err && err.message, cfg));
     }
