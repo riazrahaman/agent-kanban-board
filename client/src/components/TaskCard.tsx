@@ -55,7 +55,7 @@ function StallChip({ task }: { task: Task }) {
     <span
       data-testid="stall-countdown"
       data-stall-tone={stall.tone}
-      className={`shrink-0 px-1 py-0.5 font-mono text-[10px] tabular-nums ${STALL_TONE_CLASS[stall.tone]}`}
+      className={`shrink-0 px-1 py-0.5 font-sans text-[11px] leading-4 tabular-nums ${STALL_TONE_CLASS[stall.tone]}`}
       title={stall.title}
     >
       {stall.label}
@@ -100,7 +100,9 @@ function TaskCard({
       title={locked ? LOCKED_HINT : undefined}
       className={[
         'group border border-line bg-surface p-3 transition-colors',
-        'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ink',
+        // Focus ring: the shared 2px solid ink ring (index.css `:focus-visible`),
+        // drawn INSIDE the card so the scrolling column never clips it.
+        'focus-visible:-outline-offset-2',
         locked ? 'cursor-default' : 'cursor-pointer',
         'hover:bg-muted-bg/50',
         'border-l-[3px]',
@@ -158,13 +160,17 @@ function TaskCard({
              column when the row was tight, so it is pinned the same way as the
              header id. */
           <span
-            className="min-w-0 truncate font-mono text-ink tabular-nums"
+            className="min-w-0 truncate font-sans text-ink tabular-nums"
             title={task.assigned_agent}
           >
             {task.assigned_agent}
           </span>
         ) : (
-          <span className="font-mono text-muted/60 italic">unassigned</span>
+          /* Design hybrid R1: full-strength `text-muted`, not `/60` (which
+             measured 2.44:1 light / 3.68:1 dark and failed WCAG AA). On the
+             card surface it is 5.37:1 light / 7.69:1 dark, and 4.97 / 7.20
+             on hover. Pinned by lib/designHybrid.test.mjs. */
+          <span data-testid="unassigned-label" className="font-sans text-muted italic">unassigned</span>
         )}
 
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -172,7 +178,7 @@ function TaskCard({
           {reclaim && (
             <span
               data-testid="reclaim-badge"
-              className="shrink-0 border border-warn bg-warn-bg px-1 py-0.5 font-mono text-[10px] tabular-nums text-warn"
+              className="shrink-0 border border-warn bg-warn-bg px-1 py-0.5 font-sans text-[11px] leading-4 tabular-nums text-warn"
               title={reclaim.title}
             >
               {reclaim.label}
@@ -180,7 +186,7 @@ function TaskCard({
           )}
           {showProject && task.project && (
             <span
-              className="max-w-full min-w-0 truncate border border-line bg-muted-bg px-1 py-0.5 font-mono text-[10px] text-muted"
+              className="max-w-full min-w-0 truncate border border-line bg-muted-bg px-1 py-0.5 font-sans text-[11px] leading-4 text-muted"
               title={`Project: ${task.project}`}
             >
               {task.project}
@@ -189,7 +195,7 @@ function TaskCard({
           {harnessChip && (
             <span
               data-testid="harness-chip"
-              className="max-w-full min-w-0 truncate border border-line bg-surface px-1 py-0.5 font-mono text-[10px] text-ink"
+              className="max-w-full min-w-0 truncate border border-line bg-surface px-1 py-0.5 font-sans text-[11px] leading-4 text-ink"
               title={harnessChipTitle(task)}
             >
               {harnessChip}
@@ -197,7 +203,7 @@ function TaskCard({
           )}
           {task.milestone && (
             <span
-              className="max-w-full min-w-0 truncate border border-live bg-live-bg px-1 py-0.5 font-mono text-[10px] text-live"
+              className="max-w-full min-w-0 truncate border border-live bg-live-bg px-1 py-0.5 font-sans text-[11px] leading-4 text-live"
               title={`Milestone: ${task.milestone}`}
             >
               ◇ {task.milestone}
@@ -205,14 +211,14 @@ function TaskCard({
           )}
           {estimate !== undefined && estimate !== '' && (
             <span
-              className="border border-line bg-muted-bg px-1 py-0.5 font-mono text-[10px] tabular-nums text-muted"
+              className="border border-line bg-muted-bg px-1 py-0.5 font-sans text-[11px] leading-4 tabular-nums text-muted"
               title={`Estimate / Effort: ${estimate}`}
             >
               ⚡ {String(estimate)}
             </span>
           )}
           {task.issues && task.issues.length > 0 && (
-            <span className="shrink-0 font-mono text-[10px] tabular-nums text-warn px-1 py-0.5 bg-warn-bg border border-line">
+            <span className="shrink-0 font-sans text-[11px] leading-4 tabular-nums text-warn px-1 py-0.5 bg-warn-bg border border-line">
               {task.issues.length} {task.issues.length === 1 ? 'issue' : 'issues'}
             </span>
           )}

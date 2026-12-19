@@ -996,7 +996,7 @@ export default function App() {
              // header now also carries the tabs, the picker and the docked
              // filters in one row, and the width must NOT depend on whether
              // the filters are showing or row 1 would shift between views.
-             className="w-36 min-w-0 flex-initial border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-ink placeholder:text-muted focus:outline-none sm:w-64 md:w-36 sm:py-1 pointer-coarse:min-h-11"
+             className="w-36 min-w-0 flex-initial border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-ink placeholder:text-muted sm:w-64 md:w-36 sm:py-1 pointer-coarse:min-h-11"
             />
             {/* The wrapper is the flex item and carries the width (so the header
                 footprint is exactly the input's own, as before); the lock mark
@@ -1035,7 +1035,7 @@ export default function App() {
                : 'API token: required for claim, heartbeat and log writes; stored in this browser only and sent as an Authorization header, never in a URL. Master password: type it here to view card details; it is checked by the server and never stored.')}
              autoComplete="off"
              spellCheck={false}
-             className={`w-full min-w-0 border bg-surface py-1.5 pl-2 pr-6 font-mono text-[11px] text-ink placeholder:text-muted focus:outline-none sm:py-1 pointer-coarse:min-h-11 ${
+             className={`w-full min-w-0 border bg-surface py-1.5 pl-2 pr-6 font-mono text-[11px] text-ink placeholder:text-muted sm:py-1 pointer-coarse:min-h-11 ${
                tokenNote ? 'border-warn' : 'border-line'
              }`}
             />

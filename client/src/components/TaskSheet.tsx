@@ -414,7 +414,7 @@ export default function TaskSheet({ task, onClose }: Props) {
                 onChange={(e) => setCommentText(e.target.value)}
                 placeholder="Add a comment..."
                 rows={2}
-                className="w-full resize-none border border-line bg-bg px-2.5 py-1.5 text-xs text-ink placeholder:text-muted focus:border-ink focus:outline-none"
+                className="w-full resize-none border border-line bg-bg px-2.5 py-1.5 text-xs text-ink placeholder:text-muted focus:border-ink"
               />
               {commentError && <p className="font-mono text-xs text-fail break-words [overflow-wrap:anywhere]">{commentError}</p>}
               <button
@@ -440,14 +440,14 @@ export default function TaskSheet({ task, onClose }: Props) {
                 onChange={(e) => setAgentId(e.target.value)}
                 placeholder="Agent ID"
                 title="Also the target for Assign / Release"
-                className="w-full border border-line bg-bg px-2.5 py-1.5 font-mono text-xs text-ink placeholder:text-muted focus:border-ink focus:outline-none"
+                className="w-full border border-line bg-bg px-2.5 py-1.5 font-mono text-xs text-ink placeholder:text-muted focus:border-ink"
               />
               <textarea
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 placeholder="Add a log message..."
                 rows={3}
-                className="w-full resize-none border border-line bg-bg px-2.5 py-1.5 text-xs text-ink placeholder:text-muted focus:border-ink focus:outline-none"
+                className="w-full resize-none border border-line bg-bg px-2.5 py-1.5 text-xs text-ink placeholder:text-muted focus:border-ink"
               />
               {error && <p className="font-mono text-xs text-fail break-words [overflow-wrap:anywhere]">{error}</p>}
               <button

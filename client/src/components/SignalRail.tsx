@@ -103,12 +103,20 @@ export default function SignalRail({ tasks, onOpen }: Props) {
                 key={`${item.taskId}-${item.timestamp}-${idx}`}
                 onClick={() => onOpen(item.project, item.taskId)}
                 type="button"
-                className="group flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted-bg/50 transition-colors pointer-coarse:min-h-11"
+                className="group flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted-bg/50 transition-colors focus-visible:-outline-offset-2 pointer-coarse:min-h-11"
                 data-details-locked={item.locked ? 'true' : undefined}
                 aria-disabled={item.locked ? true : undefined}
                 title={item.locked ? LOCKED_HINT : `${decodeStored(item.taskTitle)}: ${decodeStored(item.message)}`}
               >
-                <span className="shrink-0 border border-line bg-muted-bg px-1 py-0.5 font-mono text-[9px] uppercase tracking-wider text-ink max-w-[70px] truncate">
+                {/* Design hybrid R1: the actor is descriptive data, so it is
+                    sentence-case proportional sans with no tracking. In 9px
+                    tracked uppercase mono, `orchestrator` truncated to
+                    `ORCHESTRA…` inside 70px; sans fits it whole in 7rem. */}
+                <span
+                  data-testid="activity-actor"
+                  className="shrink-0 max-w-[7rem] truncate border border-line bg-muted-bg px-1 py-0.5 font-sans text-[11px] leading-4 text-ink"
+                  title={item.agentId}
+                >
                   {item.agentId}
                 </span>
                 <span className="flex-1 truncate text-xs text-ink/90 group-hover:text-ink">
