@@ -276,16 +276,21 @@ describe('declared wait: POST /tasks/:id/logs { wait }', () => {
     assert.equal(after.waiting_chain_since, new Date(T0).toISOString(), 'chain start persisted');
   });
 
-  it('after the budget the reaper reclaims by budget end + stall window at the latest', async () => {
+  it('after the budget the reaper reclaims exactly at the effective deadline (<= budget end + stall window)', async () => {
     const T0 = clockMs;
     await heldCard('w-budget-reap');
     await log('w-budget-reap', 'builder-w', { message: 'w1', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } });
     await withClock(T0 + MAX_WAIT_MS - 1000, () => log('w-budget-reap', 'builder-w', { message: 'w2', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } }));
     const refused = await withClock(T0 + MAX_WAIT_MS, () => log('w-budget-reap', 'builder-w', { message: 'w3', wait: { reason: 'ci', for_ms: MAX_WAIT_MS } }));
     assert.equal(refused.body.reason, 'wait_budget_exhausted');
-    await store.reapExpiredClaims({ now: T0 + MAX_WAIT_MS - 2000 });
-    assert.equal(store.getTask('w-budget-reap').status, 'IN_PROGRESS', 'still inside the budget');
-    await store.reapExpiredClaims({ now: T0 + MAX_WAIT_MS + STALL_MS });
+    // One clock now: the last accepted wait log (T0 + MAX - 1000) stamped
+    // last_progress_at on the lease clock, so the effective deadline is exactly
+    // max(that + STALL_MS, budget end).
+    const deadline = Math.max(T0 + MAX_WAIT_MS - 1000 + STALL_MS, T0 + MAX_WAIT_MS);
+    assert.equal(store.stallDeadlineMsFor(store.getTask('w-budget-reap')), deadline);
+    await store.reapExpiredClaims({ now: deadline - 1 });
+    assert.equal(store.getTask('w-budget-reap').status, 'IN_PROGRESS', 'one ms before the effective deadline');
+    await store.reapExpiredClaims({ now: deadline });
     const t = store.getTask('w-budget-reap');
     assert.equal(t.status, 'READY');
     assert.equal(t.agent_logs.at(-1).reason, 'progress_stalled');

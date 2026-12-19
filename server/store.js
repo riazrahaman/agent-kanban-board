@@ -2235,7 +2235,10 @@ export async function appendLog(id, agentId, message, project, { expected_versio
     if (conflict) return conflict;
 
     const candidate = structuredClone(task);
-    candidate.updated = new Date().toISOString();
+    // v3.29.0: the log's progress stamp comes from the same (injectable) lease
+    // clock as the holder check, the wait budget and the lease renewal, so the
+    // stall deadline and the wait deadline can never disagree by clock skew.
+    candidate.updated = isoFromMs(nowMs);
         // §2.6: a committed log append advances version by exactly one.
     candidate.version = nextVersionFor(task);
     // E-1: a log is progress on THIS card specifically.
