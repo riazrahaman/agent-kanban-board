@@ -24,6 +24,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, rename, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { notify } from './listeners.js';
+import { clearWait } from './leases.js';
 import { GitYamlStorage } from '../storage.js';
 import { STATUSES } from '../state-machine.js';
 import { defaultProjectName, isValidProjectId } from '../task-identity.js';
@@ -155,6 +156,7 @@ export async function restoreFromTrash(id, { caller = {}, project, expected_vers
     restored.assigned_agent = null;
     restored.claim_expires_at = null;
     restored.claim_lease_ms = null;
+    clearWait(restored); // v3.29.0
     restored.stage_owners = {};
     // v3.22.0: the harness map is reset with its owner map, and the
     // restoring admin becomes the last actor.

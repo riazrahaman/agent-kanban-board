@@ -156,6 +156,9 @@ import {
   nowFn,
   setNowFn,
   isoFromMs,
+  getMaxWaitMs,
+  MAX_WAIT_REASON_LEN,
+  clearWait,
   getMinLeaseMs,
   getMaxLeaseMs,
   getProgressStallMs,
@@ -227,6 +230,11 @@ export {
 } from './store/aggregates.js';
 export {
   setNowFn,
+  getMaxWaitMs,
+  activeWaitUntilMs,
+  clearWait,
+  WAIT_FIELDS,
+  MAX_WAIT_REASON_LEN,
   getMinLeaseMs,
   getMaxLeaseMs,
   getProgressStallMs,
@@ -970,6 +978,8 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
     // progress, distinct from the lease-window renewal below (which only
     // proves the agent is alive, not that THIS card moved forward).
     candidate.last_progress_at = candidate.updated;
+    // v3.29.0: a PATCH is not a wait, so it ends any declared wait.
+    clearWait(candidate);
 
     // §2.4: ANY committed write by the lease HOLDER is proof of life, so extend
     // the lease — not only POST /logs. A holder that PATCHes a status transition
@@ -1322,6 +1332,7 @@ async function applyClaim(task, agentId, caller, nowMs, { renew = false, leaseMs
     // the lease-window renewal above, which only proves the AGENT is alive.
     // Never set by a sibling renewal (renewAllLeasesInner does not touch it).
     candidate.last_progress_at = candidate.updated;
+    clearWait(candidate); // v3.29.0: a fresh claim starts with no declared wait
   }
   // Deep-review (I-1): a lease-only renewal is not a content change and must not
   // bump the CAS `version`. renewAllLeasesInner already honors that; the targeted
@@ -1779,6 +1790,7 @@ export async function assignTask(id, agentId, { caller = {}, project: projectArg
       candidate.assigned_agent = null;
       candidate.claim_expires_at = null;
       candidate.claim_lease_ms = null;
+      clearWait(candidate);
       // An ownerless card may not stay in an active stage (the reaper would
       // normalise it anyway) — return it to READY so it is claimable again.
       if (ACTIVE_STATUS_SET.has(candidate.status)) {
@@ -1803,6 +1815,7 @@ export async function assignTask(id, agentId, { caller = {}, project: projectArg
       // progress clock, otherwise the very next stall sweep reclaims the card
       // again on a LIVE lease (the stall branch ignores lease validity).
       candidate.last_progress_at = candidate.updated;
+      clearWait(candidate); // v3.29.0: an owner change ends any declared wait
     }
     candidate.version = nextVersionFor(task);
     if (!Array.isArray(candidate.agent_logs)) candidate.agent_logs = [];
@@ -2121,7 +2134,32 @@ export async function getTaskLogs(id, project, { offset = 0, limit = 50, include
  * Appends log to task. `options.expected_version` (or the `If-Match` header
  * the route injects) adds a §2.6 CAS guard and bumps version on the write.
  */
-export async function appendLog(id, agentId, message, project, { expected_version: expectedVersion, caller = null } = {}) {
+/**
+ * v3.29.0: validate an optional holder-declared wait `{ reason, for_ms }` from
+ * POST /tasks/:id/logs. Returns `{ wait: null }` when absent, `{ wait }` when
+ * valid (for_ms clamped to KANBAN_MAX_WAIT_MS) or `{ error, status: 400 }`.
+ */
+export function parseWaitDeclaration(raw) {
+  if (raw === undefined || raw === null) return { wait: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'wait must be an object { reason, for_ms }', status: 400 };
+  }
+  const maxMs = getMaxWaitMs();
+  if (maxMs <= 0) return { error: 'declared waits are disabled (KANBAN_MAX_WAIT_MS=0)', status: 400 };
+  const { reason, for_ms: forMs } = raw;
+  if (typeof reason !== 'string' || reason.trim() === '') {
+    return { error: 'wait.reason must be a non-empty string', status: 400 };
+  }
+  if (reason.length > MAX_WAIT_REASON_LEN) {
+    return { error: `wait.reason must be at most ${MAX_WAIT_REASON_LEN} characters`, status: 400 };
+  }
+  if (typeof forMs !== 'number' || !Number.isInteger(forMs) || forMs <= 0) {
+    return { error: 'wait.for_ms must be a positive integer (milliseconds)', status: 400 };
+  }
+  return { wait: { reason: reason.trim(), for_ms: Math.min(forMs, maxMs), clamped: forMs > maxMs } };
+}
+
+export async function appendLog(id, agentId, message, project, { expected_version: expectedVersion, caller = null, wait: rawWait } = {}) {
   return withMutationLock(async () => {
     const task = getTask(id, project);
     if (!task) return { error: 'Task not found', status: 404 };
@@ -2139,28 +2177,93 @@ export async function appendLog(id, agentId, message, project, { expected_versio
       return { error: 'agent_id must be a non-empty string', status: 400 };
     }
 
+    // v3.29.0: an optional declared wait. Validated first (400), then only the
+    // CURRENT HOLDER may declare one - the same 409 not_lease_holder a
+    // non-holder heartbeat gets. No privileged bypass: a wait is a statement by
+    // the agent doing the work, not lifecycle repair.
+    const parsedWait = parseWaitDeclaration(rawWait);
+    if (parsedWait.error) return { error: parsedWait.error, status: parsedWait.status };
+    const wait = parsedWait.wait;
+    // v3.29.0: the holder is judged under the mutation lock against the clock,
+    // not just by name: a lease that has already expired (but not yet been
+    // swept) does not make its former holder the holder. Neither a wait nor a
+    // plain log from it may renew - that would resurrect a dead lease.
+    const nowMs = nowFn();
+    const expiresMs = Date.parse(task.claim_expires_at);
+    const holderLive = Boolean(
+      task.assigned_agent &&
+      task.assigned_agent === agentId &&
+      task.status !== STATUSES.READY &&
+      Number.isFinite(expiresMs) &&
+      expiresMs > nowMs
+    );
+    if (wait && !holderLive) {
+      return { error: 'Only the current lease holder (with a live lease) may declare a wait', status: 409, reason: 'not_lease_holder' };
+    }
+    // v3.29.0: a wait CHAIN is bounded as a whole. Consecutive wait logs by the
+    // same holder (nothing else written in between) share one budget of
+    // KANBAN_MAX_WAIT_MS from the first wait (waiting_chain_since); each new
+    // wait is clamped to that end, and once it is reached further waits are
+    // refused without counting as progress or renewing the lease, so the
+    // reaper still gets the card after budget + stall window. Genuine progress
+    // (a plain log, a PATCH) or a custody change starts a fresh chain.
+    let waitUntilMs = null;
+    let chainSince = null;
+    if (wait) {
+      const chainLive = Boolean(
+        task.waiting_chain_since &&
+        task.waiting_by === agentId &&
+        task.waiting_since &&
+        task.waiting_since === task.last_progress_at
+      );
+      const prevStart = chainLive ? Date.parse(task.waiting_chain_since) : NaN;
+      const chainStartMs = Number.isFinite(prevStart) ? prevStart : nowMs;
+      const budgetEndMs = chainStartMs + getMaxWaitMs();
+      if (nowMs >= budgetEndMs) {
+        return {
+          error: `Wait budget exhausted: consecutive waits since ${isoFromMs(chainStartMs)} reached KANBAN_MAX_WAIT_MS; make real progress or let the card go`,
+          status: 409,
+          reason: 'wait_budget_exhausted',
+        };
+      }
+      waitUntilMs = Math.min(nowMs + wait.for_ms, budgetEndMs);
+      chainSince = isoFromMs(chainStartMs);
+    }
+
         // §2.6: enforce the version guard before building the candidate.
     const conflict = versionConflict(task, expectedVersion);
     if (conflict) return conflict;
 
     const candidate = structuredClone(task);
-    candidate.updated = new Date().toISOString();
+    // v3.29.0: the log's progress stamp comes from the same (injectable) lease
+    // clock as the holder check, the wait budget and the lease renewal, so the
+    // stall deadline and the wait deadline can never disagree by clock skew.
+    candidate.updated = isoFromMs(nowMs);
         // §2.6: a committed log append advances version by exactly one.
     candidate.version = nextVersionFor(task);
     // E-1: a log is progress on THIS card specifically.
     candidate.last_progress_at = candidate.updated;
+    // v3.29.0: a wait log (re)declares the wait; any other log ends it. The
+    // wait is anchored to this write's progress stamp (waiting_since) so any
+    // later write invalidates it even before the fields are cleared.
+    if (wait) {
+      candidate.waiting_until = isoFromMs(waitUntilMs);
+      candidate.waiting_reason = escapeHtml(wait.reason);
+      candidate.waiting_by = agentId;
+      candidate.waiting_since = candidate.updated;
+      candidate.waiting_chain_since = chainSince;
+    } else {
+      clearWait(candidate);
+    }
     // §2.4: a progress log from the lease HOLDER is proof of life, so extend the
     // lease. Headless workers report progress with POST /logs and never call
     // /heartbeat (the browser client heartbeats every 5s), so without this a
     // long build loses its lease at the TTL and the reaper resets the card.
     // Only the holder counts: any agent may log on any task, so a non-holder
     // must never inherit or extend someone else's claim.
-    if (
-      candidate.assigned_agent &&
-      candidate.assigned_agent === agentId &&
-      candidate.claim_expires_at
-    ) {
-      candidate.claim_expires_at = isoFromMs(nowFn() + leaseWindowFor(candidate));
+    // v3.29.0: only a LIVE lease is renewed (holderLive above).
+    if (holderLive) {
+      candidate.claim_expires_at = isoFromMs(nowMs + leaseWindowFor(candidate));
     }
     if (!Array.isArray(candidate.agent_logs)) {
       candidate.agent_logs = [];
@@ -2171,6 +2274,7 @@ export async function appendLog(id, agentId, message, project, { expected_versio
       agent_id: escapeHtml(agentId),
       // v3.22.0: role + harness of the caller (null for a direct store call).
       ...logAttribution(caller),
+      ...(wait ? { wait: { reason: candidate.waiting_reason, until: candidate.waiting_until } } : {}),
     });
     setLastActor(candidate, caller, agentId);
 
@@ -2187,8 +2291,8 @@ export async function appendLog(id, agentId, message, project, { expected_versio
     // Batch 3: primary + siblings in ONE save (persistHolderWrite keeps both
     // guarantees above). v2.12.1 (I-2): scoped to the SAME project as this write.
     const semantic = new Map();
-    const renewFor = holderWriteRenewsAll() && agentId && agentId === candidate.assigned_agent ? agentId : null;
-    const siblingKeys = await persistHolderWrite(candidate, renewFor, nowFn());
+    const renewFor = holderWriteRenewsAll() && holderLive ? agentId : null;
+    const siblingKeys = await persistHolderWrite(candidate, renewFor, nowMs);
     for (const key of siblingKeys) {
       semantic.set(key, { kind: 'renewed', actor: agentId, reason: 'lease_renewed_holder_write' });
     }

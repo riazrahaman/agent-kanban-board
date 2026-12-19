@@ -232,6 +232,55 @@ describe('§2.11 Telegram reclaim notifier', () => {
     assert.ok(lease.includes('a-1'), 'previous owner surfaced');
   });
 
+  it('5b. progress_stalled on a live lease: "Lease would have ended ... (in Nm)", never "0s ago"; Reclaimed at + last_progress_at', () => {
+    const ts = Date.parse('2026-12-19T12:12:29.000Z');
+    const now = ts + 3 * 60000; // delivered 3 minutes late
+    const event = {
+      kind: 'reclaimed', reason: 'progress_stalled', project: 'kanbann', ts,
+      task: { id: 'design-hybrid-stage-icons', project: 'kanbann', title: 'Stage icons', reclaim_count: 2 },
+      prev: {
+        id: 'design-hybrid-stage-icons', assigned_agent: 'orchestrator',
+        claim_expires_at: '2026-12-19T12:42:29.000Z', // 30m after the reclaim, 27m after delivery
+        last_progress_at: '2026-12-19T11:42:29.000Z',
+        updated: '2026-12-19T11:50:00.000Z',
+        agent_logs: [],
+      },
+    };
+    const text = formatReclaimMessage(event, notifierConfig(BASE_ENV), { now });
+    assert.match(text, /<b>Reclaimed at:<\/b> 2026-12-19 12:12:29 UTC \(3m ago\)/);
+    assert.match(text, /<b>Lease would have ended:<\/b> 2026-12-19 12:42:29 UTC \(in 27m\)/);
+    assert.ok(!text.includes('<b>Lease ended:</b>'), 'a live lease did not end');
+    assert.ok(!text.includes('0s ago'), 'a future time is never "0s ago"');
+    assert.match(text, /<b>Last activity:<\/b> 2026-12-19 11:42:29 UTC \(33m ago\)/, 'the stall clock, not updated');
+    assert.ok(text.indexOf('Reclaimed at') > text.indexOf('Held by'));
+  });
+
+  it('5c. lease_expired keeps "Lease ended" with the real ago; Last activity falls back to updated', () => {
+    const ts = Date.parse('2026-12-19T10:00:00.000Z');
+    const event = {
+      kind: 'reclaimed', reason: 'lease_expired', project: 'kanbann', ts,
+      task: { id: 'le-1', project: 'kanbann', reclaim_count: 1 },
+      prev: { id: 'le-1', assigned_agent: 'builder-1', claim_expires_at: '2026-12-19T09:58:00.000Z', updated: '2026-12-19T09:40:00.000Z', agent_logs: [] },
+    };
+    const text = formatReclaimMessage(event, notifierConfig(BASE_ENV), { now: ts });
+    assert.match(text, /<b>Lease ended:<\/b> 2026-12-19 09:58:00 UTC \(2m ago\)/);
+    assert.ok(!text.includes('would have ended'));
+    assert.match(text, /<b>Reclaimed at:<\/b> 2026-12-19 10:00:00 UTC \(0s ago\)/, 'delivered at once');
+    assert.match(text, /<b>Last activity:<\/b> 2026-12-19 09:40:00 UTC \(20m ago\)/);
+  });
+
+  it('5d. the new rows never cost the BUG-10 critical tail (Reason, Held by, Board) under truncation', () => {
+    const event = {
+      kind: 'reclaimed', reason: 'progress_stalled', project: 'kanbann', ts: Date.parse('2026-12-19T12:00:00.000Z'),
+      task: { id: 'big', project: 'kanbann', title: 'T'.repeat(6000), description: 'd'.repeat(6000), reclaim_count: 1 },
+      prev: { id: 'big', assigned_agent: 'orchestrator', claim_expires_at: '2026-12-19T13:00:00.000Z', agent_logs: [] },
+    };
+    const text = formatReclaimMessage(event, { ...notifierConfig(BASE_ENV), includeDesc: true }, { now: Date.parse('2026-12-19T12:01:00.000Z') });
+    assert.ok(text.length <= 4096);
+    assert.ok(text.includes('<b>Reason:</b>') && text.includes('<b>Held by:</b> orchestrator'));
+    assert.ok(text.endsWith(`${DEFAULT_BOARD_URL}/?project=kanbann`));
+  });
+
   it('6. re-escapes stored entities exactly once (no double-escaping)', () => {
     // The store saves already-escaped text; the alert must show the ORIGINAL
     // characters, while still neutralising anything Telegram would treat as HTML.

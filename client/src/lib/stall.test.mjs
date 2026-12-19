@@ -118,3 +118,31 @@ test('TaskCard renders the stall chip and reclaim badge from lib/stall on a coar
   assert.doesNotMatch(clock, /requestAnimationFrame/)
   assert.ok(stall.STALL_TICK_MS >= 10_000, 'coarse tick, not per frame')
 })
+
+test('waitChip: "waiting: <reason> · until HH:MM" only while the declared wait is in the future', () => {
+  const until = at(45 * MIN)
+  const d = new Date(until)
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const chip = stall.waitChip({ waiting_until: until, waiting_reason: 'CI &amp; deploy' }, NOW, (s) => s.replace('&amp;', '&'))
+  assert.equal(chip.label, `waiting: CI & deploy · until ${hhmm}`)
+  assert.match(chip.title, /lease does not/)
+  assert.equal(stall.waitChip({ waiting_until: until, waiting_reason: null }, NOW).label, `waiting · until ${hhmm}`, 'summary readers get no reason')
+  assert.equal(stall.waitChip({ waiting_until: at(-1) }, NOW), null, 'ended')
+  assert.equal(stall.waitChip({ waiting_until: at(0) }, NOW), null, 'ends exactly at waiting_until')
+  assert.equal(stall.waitChip({ waiting_until: null }, NOW), null)
+  assert.equal(stall.waitChip({}, NOW), null, 'older servers')
+  assert.equal(stall.waitChip({ waiting_until: 'nope' }, NOW), null)
+})
+
+test('TaskCard shows the quiet wait chip in the meta row, decoded, on the shared clock', async () => {
+  const card = await readFile(join(__dirname, '../components/TaskCard.tsx'), 'utf8')
+  assert.match(card, /data-testid="wait-chip"/)
+  assert.match(card, /waitChip\(task, now, decodeStored\)/)
+  const cls = card.match(/data-testid="wait-chip"\s+className="([^"]+)"/)[1]
+  assert.match(cls, /\bborder-line\b/, 'quiet: line border, not a warn/fail tone')
+  assert.match(cls, /\btext-muted\b/)
+  assert.match(cls, /\bfont-sans\b/)
+  assert.match(cls, /\btruncate\b/, 'a long reason ellipsises inside the card')
+  const row = card.slice(card.indexOf('<div className="flex min-w-0 flex-wrap items-center gap-1.5">'))
+  assert.ok(row.indexOf('<WaitChip') > 0 && row.indexOf('<WaitChip') < row.indexOf('data-testid="reclaim-badge"'), 'sits beside the stall chip')
+})
