@@ -345,9 +345,9 @@ describe('KB-10 claim lease + reaper (§2.4)', () => {
       const dead = Date.now() - 1000;
       await setExpiry('reap-lapsed', dead);
       const before = structuredClone(store.getTask('reap-lapsed'));
-      // Holder, then a privileged caller (legacy direct callers are privileged):
+      // Holder, then a privileged (admin) caller:
       // neither may revive it.
-      for (const caller of [{ role: 'builder', agent_id: 'holder' }, {}]) {
+      for (const caller of [{ role: 'builder', agent_id: 'holder' }, { role: 'admin', agent_id: 'operator' }]) {
         const beat = await store.renewLease('reap-lapsed', 'holder', { caller });
         assert.equal(beat.status, 409, 'a lapsed lease cannot be heartbeated back');
         assert.equal(beat.reason, 'not_lease_holder');

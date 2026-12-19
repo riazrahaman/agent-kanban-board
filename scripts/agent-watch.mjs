@@ -120,6 +120,10 @@ let gapStartMs = null; // last moment the stream was known alive, during a gap
 let lastError = 'no response from the board';
 let keepaliveSeq = 0; // allocated per attempt, before dispatch (unique #n)
 let keepaliveCount = 0; // successful keep-alive writes
+// v3.29.1: bumped on every (re-)prime. A keep-alive dispatched before a
+// reconnect is answered about a board state the watcher has since replaced, so
+// its answer is discarded like one for an older claim (the next tick re-sends).
+let primeEpoch = 0;
 const inflight = new Set();
 const lastKeepaliveMs = new Map();
 
@@ -246,8 +250,8 @@ async function readJson(res) {
 // about the old claim and is discarded (v3.29.1).
 async function reconcile(id, project, claim) {
   const stale = () => {
-    if (isSameClaim(held, id, claim.gen)) return false;
-    say(`keepalive ${id}: discarding a reconcile for an older claim (generation ${claim.gen})`);
+    if (claim.epoch === primeEpoch && isSameClaim(held, id, claim.gen)) return false;
+    say(`keepalive ${id}: discarding a reconcile for an older claim (generation ${claim.gen}${claim.epoch !== primeEpoch ? ', stream re-primed since' : ''})`);
     lastKeepaliveMs.delete(id);
     return true;
   };
@@ -294,6 +298,14 @@ async function reconcile(id, project, claim) {
   if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
     return finish(EXIT.LEASE_WARNING, `lease_warning ${id} lease expired; keep-alive refused (not_lease_holder) status=${task.status}`);
   }
+  // Still ours with a live lease, but under a NEWER claim id (a same-agent
+  // /assign or a release + re-claim the stream has not shown us yet): the 409
+  // was about the old claim. Leave the record to the stream and retry.
+  if (claim.claim_id && typeof task.claim_id === 'string' && task.claim_id !== claim.claim_id) {
+    say(`keepalive ${id}: refused for an older claim; a newer claim of ours is in place; retrying`);
+    lastKeepaliveMs.delete(id);
+    return;
+  }
   // Still ours with a live lease: a transient refusal. Refresh and retry.
   if (rec) {
     rec.claim_expires_at = task.claim_expires_at ?? rec.claim_expires_at;
@@ -324,10 +336,15 @@ async function keepAlive(id, why) {
   // so a delayed response cannot update (or stop, or reconcile) a NEWER claim
   // of the same card that the stream installed while the request was in flight.
   const dispatched = held?.get(id);
-  const claim = { gen: dispatched?.gen, reclaim_count: dispatched?.reclaim_count ?? 0 };
+  const claim = {
+    gen: dispatched?.gen,
+    claim_id: dispatched?.claim_id ?? null,
+    reclaim_count: dispatched?.reclaim_count ?? 0,
+    epoch: primeEpoch,
+  };
   const stale = () => {
-    if (isSameClaim(held, id, claim.gen)) return false;
-    say(`keepalive ${id} #${n}: discarding a response for an older claim (generation ${claim.gen})`);
+    if (claim.epoch === primeEpoch && isSameClaim(held, id, claim.gen)) return false;
+    say(`keepalive ${id} #${n}: discarding a response for an older claim (generation ${claim.gen}${claim.epoch !== primeEpoch ? ', stream re-primed since' : ''})`);
     lastKeepaliveMs.delete(id);
     return true;
   };
@@ -452,6 +469,7 @@ async function connectOnce() {
           const gapFrom = reconnect ? gapStartMs : null;
           markGapReclaims(prev, list);
           held = next;
+          primeEpoch += 1;
           outageSinceMs = null;
           attempt = 0;
           say(`${reconnect ? 'reconnected' : 'watching'} project=${opts.project} agent=${opts.agentId}${opts.keepalive ? ' mode=keepalive' : ''} holding=${held.size ? [...held.keys()].join(',') : 'none'}`);

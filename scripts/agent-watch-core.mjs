@@ -36,17 +36,24 @@ export function isHeldBy(task, agentId) {
   return norm(task.assigned_agent) !== '' && norm(task.assigned_agent) === norm(agentId);
 }
 
-// v3.29.1: a claim GENERATION per held record. The server carries no claim
-// start stamp, so the watcher numbers claims itself: a record keeps its
-// predecessor's `gen` while the same claim continues (the card stayed held and
-// its reclaim_count did not move) and gets a fresh one when the card enters
-// custody or its reclaim_count changes. A keep-alive captures `gen` at
-// dispatch; a response that arrives after the generation moved on belongs to
+// v3.29.1: a claim GENERATION per held record. Servers from v3.29.1 issue a
+// `claim_id`, fresh on every claim / assign / hand-off and kept across
+// renewals, so it IS the generation: same claim_id, same claim. Against an
+// older server (no claim_id) the watcher numbers claims itself: a record keeps
+// its predecessor's `gen` while the card stays held with an unchanged
+// reclaim_count, and gets a fresh one when it enters custody or reclaim_count
+// moves (a same-agent /assign is invisible there). A keep-alive captures `gen`
+// at dispatch; a response that arrives after the generation moved on belongs to
 // an older claim and must not touch the newer one (isSameClaim).
 let genSeq = 0;
+const claimIdOf = (task) => (typeof task?.claim_id === 'string' && task.claim_id !== '' ? task.claim_id : null);
 function claimGen(task, prev) {
+  const claimId = claimIdOf(task);
   const count = Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0;
-  if (prev && Number.isInteger(prev.gen) && (prev.reclaim_count ?? 0) === count) return prev.gen;
+  const same = prev && Number.isInteger(prev.gen) && (claimId !== null || prev.claim_id
+    ? prev.claim_id === claimId
+    : (prev.reclaim_count ?? 0) === count);
+  if (same) return prev.gen;
   genSeq += 1;
   return genSeq;
 }
@@ -75,6 +82,7 @@ function record(task, prev = null) {
     stall_deadline_at: task.stall_deadline_at ?? null,
     stall_window_ms: Number.isFinite(task.stall_window_ms) ? task.stall_window_ms : null,
     reclaim_count: Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0,
+    claim_id: claimIdOf(task),
     gen: claimGen(task, prev),
   };
 }

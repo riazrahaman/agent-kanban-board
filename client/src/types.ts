@@ -90,6 +90,7 @@ export type Task = {
   waiting_until?: string | null     // v3.29.0: ISO-8601 end of a holder-declared wait (null = none/ended); extends stall_deadline_at, never the lease
   waiting_reason?: string | null    // v3.29.0: the holder's wait reason (escaped); withheld from summary readers
   lease_window_ms?: number | null   // v3.29.0: effective lease window behind claim_expires_at (null when unleased)
+  claim_id?: string | null          // v3.29.1: server-issued id of the current claim (fresh per claim/assign/hand-off; null when unheld)
   /**
    * Master password: true when the server withheld this card's details
    * (description, agent log, comments, metadata) from this reader. `activity`

@@ -164,6 +164,7 @@ import {
   getProgressStallMs,
   leaseWindowFor,
   leaseLapsedAt,
+  newClaimId,
   resolveLeaseMs,
   getMaxClaimsPerAgent,
   countActiveClaims,
@@ -253,6 +254,7 @@ export {
   LEASE_WARNING_FRACTION,
   leaseWindowFor,
   leaseLapsedAt,
+  newClaimId,
   isReaperEnabled,
   reclaimTask,
   reapExpiredClaims,
@@ -863,12 +865,16 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
           // stays with the builder) keeps the dead expiry: the transition is
           // accepted, the lease is not resurrected, and the reaper still gets it.
           const selfOnLapsed = priorLapsed && actor === task.assigned_agent;
+          // v3.29.1: a hand-off to a different agent is a new claim; the
+          // holder moving its own card on keeps the claim it has.
+          if (actor !== task.assigned_agent || !task.claim_id) candidate.claim_id = newClaimId();
           candidate.assigned_agent = actor;
           if (!selfOnLapsed) {
             candidate.claim_expires_at = isoFromMs(nowMs + leaseWindowFor(candidate));
           }
         } else {
           candidate.assigned_agent = null;
+          candidate.claim_id = null;
           candidate.claim_expires_at = null;
           candidate.claim_lease_ms = null;
         }
@@ -881,6 +887,7 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
       // DONE is deliberately NOT released here: the owner stays for attribution.
       if (nextStatus === STATUSES.READY && wasStatus !== STATUSES.READY) {
         candidate.assigned_agent = null;
+        candidate.claim_id = null;
         candidate.claim_expires_at = null;
         candidate.claim_lease_ms = null;
       }
@@ -1256,11 +1263,43 @@ function validateDependencyGraph(project, id, dependsOn) {
  * privileged (they may renew any lease), skip the dependency gate (the lease was
  * earned at a satisfied gate), do not move status, and push no log (no spam).
  */
+// v3.29.1: the 409 for a write that would renew a lapsed lease. The recovery
+// depends on whether the card will be reaped: the reaper returns a lapsed card
+// to READY (claim it again there), but never a READY_TO_SHIP card and never
+// with KANBAN_REAP_ENABLED=false - then only an operator can hand it back
+// (POST /api/tasks/:id/assign, admin credential).
+function lapsedLeaseRefusal(task, how) {
+  const reaped = isReaperEnabled() && task.status !== STATUSES.READY_TO_SHIP;
+  const hint = reaped
+    ? `The reaper will return ${task.id} to READY on its next sweep; claim it again from READY. If you cannot wait, ask an operator to POST /api/tasks/${task.id}/assign it back to you.`
+    : `${task.id} will not be reaped (${task.status === STATUSES.READY_TO_SHIP ? 'READY_TO_SHIP is never reclaimed' : 'KANBAN_REAP_ENABLED=false'}); ask an operator to POST /api/tasks/${task.id}/assign it back to you (or release it with agent_id: null).`;
+  return {
+    error: `Lease expired at ${task.claim_expires_at}; it can no longer be renewed by ${how}. ${hint}`,
+    status: 409,
+    reason: 'not_lease_holder',
+    hint,
+  };
+}
+
 async function applyClaim(task, agentId, caller, nowMs, { renew = false, leaseMs = null, leaseExplicit = false } = {}) {
   const role = caller?.role || null;
   // SEC-04 (v3.12.11): the claim-cap exemption and the privileged renewal
   // branch follow the CREDENTIAL (callerIsPrivileged), not the declared role.
   const isPriv = isPrivilegedRole(role) && callerIsPrivileged(caller || {});
+
+  // (0) v3.29.1: re-claiming a card you already hold in an active stage is a
+  // renewal in disguise. Once that lease has lapsed (claim_expires_at <= now,
+  // swept or not) it must not come back to life this way either. Checked
+  // FIRST, so a lapsed holder at its claim cap gets not_lease_holder (the
+  // actionable answer), not claim_limit.
+  if (
+    !renew &&
+    task.assigned_agent === agentId &&
+    ACTIVE_STATUS_SET.has(task.status) &&
+    leaseLapsedAt(task, nowMs)
+  ) {
+    return lapsedLeaseRefusal(task, 're-claiming');
+  }
 
   // E-2: a fresh claim is capped per agent (KANBAN_MAX_CLAIMS_PER_AGENT, 0 =
   // unlimited). This runs before contention so a caller at their cap gets a
@@ -1293,23 +1332,6 @@ async function applyClaim(task, agentId, caller, nowMs, { renew = false, leaseMs
         status: 409,
       };
     }
-  }
-
-  // (1.5) v3.29.1: re-claiming a card you already hold in an active stage is a
-  // renewal in disguise. Once that lease has lapsed (claim_expires_at <= now,
-  // swept or not) it must not come back to life this way either; the agent
-  // claims the card again once the reaper has returned it to READY.
-  if (
-    !renew &&
-    task.assigned_agent === agentId &&
-    ACTIVE_STATUS_SET.has(task.status) &&
-    leaseLapsedAt(task, nowMs)
-  ) {
-    return {
-      error: `Lease expired at ${task.claim_expires_at}; it can no longer be renewed by re-claiming (claim the card again once it is back in READY)`,
-      status: 409,
-      reason: 'not_lease_holder',
-    };
   }
 
   // (2) dependency gate — only on a fresh claim.
@@ -1349,6 +1371,9 @@ async function applyClaim(task, agentId, caller, nowMs, { renew = false, leaseMs
   // lease and MUST NEVER reassign — a privileged heartbeat must not take the
   // task's owner from the real holder. So `assigned_agent` is set only on claim.
   if (!renew) candidate.assigned_agent = agentId;
+  // v3.29.1: every claim (re-claim included) is a new claim identifier; a
+  // renewal keeps the one it renews.
+  if (!renew) candidate.claim_id = newClaimId();
   // Persist the window chosen at claim time. A fresh claim PINS the resolved
   // window ONLY when the caller made an explicit request (v2.12.1, C-1) — an
   // unpinned `null` keeps tracking the global TTL live, so a later
@@ -1464,6 +1489,7 @@ async function unlockTaskInner(task, nowMs, completedRef) {
   const candidate = structuredClone(task);
   candidate.status = STATUSES.READY;
   candidate.assigned_agent = null;
+  candidate.claim_id = null;
   candidate.claim_expires_at = null;
   candidate.claim_lease_ms = null;
   candidate.updated = isoFromMs(nowMs);
@@ -1607,11 +1633,7 @@ export async function renewLease(id, agentId, { caller = {}, project: projectArg
     // they are never swept, and leaving BLOCKED re-arms the lease anyway.
     const nowMs = nowFn();
     if (task.status !== STATUSES.BLOCKED && leaseLapsedAt(task, nowMs)) {
-      return {
-        error: `Lease expired at ${task.claim_expires_at}; it can no longer be renewed (claim the card again once it is back in READY)`,
-        status: 409,
-        reason: 'not_lease_holder',
-      };
+      return lapsedLeaseRefusal(task, 'a heartbeat');
     }
 
        // Shared core in renew mode: extends the lease, no status move, no log.
@@ -1845,6 +1867,7 @@ export async function assignTask(id, agentId, { caller = {}, project: projectArg
     const nowMs = nowFn();
     if (release) {
       candidate.assigned_agent = null;
+      candidate.claim_id = null;
       candidate.claim_expires_at = null;
       candidate.claim_lease_ms = null;
       clearWait(candidate);
@@ -1855,6 +1878,9 @@ export async function assignTask(id, agentId, { caller = {}, project: projectArg
       }
     } else {
       candidate.assigned_agent = agentId;
+      // v3.29.1: an assignment is a fresh grant, even to the same agent (it
+      // does not move reclaim_count), so it gets a new claim identifier.
+      candidate.claim_id = newClaimId();
       // Keep the card's own window if it had one; otherwise pin the global TTL.
       candidate.claim_lease_ms = leaseWindowFor(candidate);
       candidate.claim_expires_at = isoFromMs(nowMs + candidate.claim_lease_ms);
