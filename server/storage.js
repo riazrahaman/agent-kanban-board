@@ -938,6 +938,9 @@ export class GitYamlStorage {
       cardData.waiting_since = task.waiting_since ?? null;
       cardData.waiting_chain_since = task.waiting_chain_since ?? null;
     }
+    // v3.29.1: the claim identifier, written only while set (legacy and
+    // unclaimed cards round-trip unchanged).
+    if (task.claim_id) cardData.claim_id = task.claim_id;
     if (task.archived_at) cardData.archived_at = task.archived_at;
     // Deep-review: keep soft-delete/restore provenance (was silently dropped,
     // which made git trash retention anchor on `updated` instead of

@@ -1,10 +1,11 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../server.js';
 import * as store from '../store.js';
+import { GitYamlStorage } from '../storage.js';
 
 // v3.29.1: once claim_expires_at <= now (judged on the store's injectable lease
 // clock, under the mutation lock), NO write by the former holder renews the
@@ -204,5 +205,107 @@ describe('v3.29.1: a lapsed lease is never renewed by a holder write', () => {
     assert.deepEqual(r.body.renewed, ['default/ll-bulk-live']);
     assert.equal(store.getTask('ll-bulk-dead').claim_expires_at, dead);
     assert.equal(store.getTask('ll-bulk-live').claim_expires_at, iso(clockMs + TTL_MS));
+  });
+
+  // ---- v3.29.1 review round 1 (Codex): claim cap order, recovery hint, claim_id ----
+
+  it('a lapsed holder at its claim cap gets not_lease_holder, not claim_limit', async () => {
+    process.env.KANBAN_MAX_CLAIMS_PER_AGENT = '1';
+    try {
+      await held('ll-cap', 'builder-cap');
+      lapse('ll-cap');
+      const r = await claim('ll-cap', 'builder-cap');
+      assert.equal(r.response.status, 409);
+      assert.equal(r.body.reason, 'not_lease_holder', 'the lapse is reported before the cap');
+      assert.match(r.body.hint, /assign/);
+      // The cap itself still applies to a genuinely new claim.
+      await create('ll-cap-2');
+      const other = await claim('ll-cap-2', 'builder-cap');
+      assert.equal(other.body.reason, 'claim_limit');
+    } finally {
+      delete process.env.KANBAN_MAX_CLAIMS_PER_AGENT;
+    }
+  });
+
+  it('the lapsed-lease 409 says how to recover: reaper -> READY when reaped, operator /assign when not', async () => {
+    await held('ll-hint');
+    lapse('ll-hint');
+    const beat = () => jsonRequest(baseUrl, '/api/tasks/ll-hint/heartbeat', {
+      method: 'POST', headers: headers('builder', 'builder-l'), body: JSON.stringify({ agent_id: 'builder-l' }),
+    });
+    // This suite runs with KANBAN_REAP_ENABLED=false: nothing will reap it.
+    let r = await beat();
+    assert.equal(r.body.reason, 'not_lease_holder');
+    assert.match(r.body.hint, /will not be reaped \(KANBAN_REAP_ENABLED=false\)/);
+    assert.match(r.body.hint, /POST \/api\/tasks\/ll-hint\/assign/);
+    assert.ok(r.body.error.includes(r.body.hint), 'the message carries the hint too');
+    process.env.KANBAN_REAP_ENABLED = 'true';
+    try {
+      r = await beat();
+      assert.match(r.body.hint, /reaper will return ll-hint to READY/);
+      // READY_TO_SHIP is never reclaimed, reaper or not.
+      store.getTask('ll-hint').status = 'READY_TO_SHIP';
+      r = await beat();
+      assert.match(r.body.hint, /READY_TO_SHIP is never reclaimed/);
+      assert.match(r.body.hint, /assign/);
+    } finally {
+      process.env.KANBAN_REAP_ENABLED = 'false';
+    }
+  });
+
+  it('claim_id: fresh on every grant (claim, same-agent assign, hand-off), kept across renewals, null once released', async () => {
+    const created = await create('ll-cid');
+    assert.equal(created.body.claim_id, null, 'present and null on an unclaimed card');
+    const c1 = (await claim('ll-cid', 'builder-c')).body.claim_id;
+    assert.match(c1, /^[0-9a-f-]{36}$/);
+    const hb = await jsonRequest(baseUrl, '/api/tasks/ll-cid/heartbeat', {
+      method: 'POST', headers: headers('builder', 'builder-c'), body: JSON.stringify({ agent_id: 'builder-c' }),
+    });
+    assert.equal(hb.body.claim_id, c1, 'a heartbeat keeps the claim');
+    assert.equal((await patch('ll-cid', { title: 'x' }, 'builder-c')).body.claim_id, c1, 'a holder edit keeps it');
+    assert.equal((await patch('ll-cid', { status: 'IN_REVIEW' }, 'builder-c')).body.claim_id, c1, 'self-custody transition keeps it');
+    // Same agent, same reclaim_count - but a new grant.
+    const assigned = await store.assignTask('ll-cid', 'builder-c', { caller: { role: 'admin' } });
+    assert.equal(assigned.status, 200);
+    const c2 = store.withStallFields(store.getTask('ll-cid')).claim_id;
+    assert.ok(c2 && c2 !== c1, 'a same-agent /assign is a new claim id');
+    assert.equal(store.getTask('ll-cid').reclaim_count, 0, '(reclaim_count did not move)');
+    // Hand-off to a different worker: new claim id.
+    await patch('ll-cid', { status: 'IN_REVIEW' }, 'builder-c');
+    const handed = await patch('ll-cid', { status: 'VALIDATION' }, 'reviewer-c', 'reviewer');
+    assert.equal(handed.body.assigned_agent, 'reviewer-c');
+    assert.ok(handed.body.claim_id && handed.body.claim_id !== c2);
+    // Release by an operator: null.
+    await store.assignTask('ll-cid', null, { caller: { role: 'admin' } });
+    assert.equal(store.getTask('ll-cid').claim_id, null);
+    assert.equal(store.withStallFields(store.getTask('ll-cid')).claim_id, null);
+    // Re-claim, then a reaper reclaim: null again; the next claim is new.
+    const c3 = (await claim('ll-cid', 'builder-c')).body.claim_id;
+    assert.ok(c3 && ![c1, c2].includes(c3));
+    lapse('ll-cid');
+    await store.reapExpiredClaims({ now: clockMs });
+    assert.equal(store.getTask('ll-cid').claim_id, null, 'cleared by a reclaim');
+    const c4 = (await claim('ll-cid', 'builder-c')).body.claim_id;
+    assert.ok(c4 && c4 !== c3);
+  });
+
+  it('claim_id survives a JSON reload and a git-yaml round-trip (written only while set)', async () => {
+    const c = (await held('ll-cid-persist')).claim_id;
+    await store.loadStore();
+    assert.equal(store.getTask('ll-cid-persist').claim_id, c, 'JSON store reload');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kanban-cid-git-'));
+    try {
+      const s = new GitYamlStorage(dir, { autoCommit: false, project: 'p' });
+      const base = { id: 'g1', title: 'G', round: 1, status: 'IN_PROGRESS', assigned_agent: 'a', claim_expires_at: '2026-12-19T12:00:00.000Z' };
+      assert.equal('claim_id' in s.serializeCard(base, base.status), false, 'not written when unset');
+      await s.saveTask({ ...base, claim_id: 'cid-123' });
+      const yml = (await readdir(dir, { recursive: true })).find((n) => String(n).endsWith('.yml'));
+      assert.match(await readFile(path.join(dir, yml), 'utf8'), /^claim_id: cid-123$/m);
+      const loaded = await new GitYamlStorage(dir, { autoCommit: false, project: 'p' }).load();
+      const back = (Array.isArray(loaded) ? loaded : loaded.tasks || []).find((t) => t.id === 'g1');
+      assert.equal(back.claim_id, 'cid-123');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -572,6 +572,7 @@ router.post('/:id/claim', asyncHandler(async (req, res) => {
      return res.status(409).json({
         error: result.error,
         reason: result.reason,
+        ...(result.hint ? { hint: result.hint } : {}), // v3.29.1 lapsed-lease recovery
            ...(result.unresolved_dependencies
               ? { unresolved_dependencies: result.unresolved_dependencies }
               : {}),
@@ -651,6 +652,7 @@ router.post('/:id/heartbeat', asyncHandler(async (req, res) => {
         return res.status(409).json({
           error: result.error,
           ...(result.reason ? { reason: result.reason } : {}),
+          ...(result.hint ? { hint: result.hint } : {}), // v3.29.1 lapsed-lease recovery
          });
        }
       logWarn('rejection', `POST /api/tasks/${req.params.id}/heartbeat: ${result.status} ${result.error}`);

@@ -154,6 +154,7 @@ export async function restoreFromTrash(id, { caller = {}, project, expected_vers
     delete restored.archived_at;
     restored.last_progress_at = null;
     restored.assigned_agent = null;
+    restored.claim_id = null; // v3.29.1
     restored.claim_expires_at = null;
     restored.claim_lease_ms = null;
     clearWait(restored); // v3.29.0
