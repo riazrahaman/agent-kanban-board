@@ -6,7 +6,7 @@ import { statusStyle } from '../status.js'
 import { formatStageOwners } from '../lib/stageOwners'
 import { harnessChipLabel, harnessChipTitle } from '../lib/harness'
 import { decodeStored } from '../sanitize'
-import { normalizePriority, priorityBadgeClass } from '../priority'
+import { normalizePriority, priorityBadgeClass, PRIORITY_HIGH_EDGE } from '../priority'
 import { LOCKED_HINT, isDetailsLocked } from '../lib/detailLock'
 import { reclaimBadge, stallCountdown, type StallTone } from '../lib/stall'
 import { useNow } from '../lib/useNow'
@@ -107,7 +107,7 @@ function TaskCard({
         'hover:bg-muted-bg/50',
         'border-l-[3px]',
         stripe,
-        isHigh ? 'border-r-2 border-r-fail' : '',
+        isHigh ? PRIORITY_HIGH_EDGE : '',
       ].join(' ')}
     >
       <div className="mb-1.5 flex items-center gap-2">

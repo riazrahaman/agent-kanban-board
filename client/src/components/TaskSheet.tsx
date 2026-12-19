@@ -1,16 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Task } from '../types'
 import { addComment, appendLog, assignTask } from '../api'
-import { normalizePriority } from '../priority'
+import { normalizePriority, PRIORITY_BADGE } from '../priority'
 import { formatStageOwners } from '../lib/stageOwners'
 import { decodeStored } from '../sanitize'
 import StatusBadge from './StatusBadge'
-
-const PRIORITY_BADGE: Record<Task['priority'], string> = {
-  high: 'bg-down-bg text-down border-line',
-  medium: 'bg-warn-bg text-warn border-line',
-  low: 'bg-muted-bg text-muted border-line',
-}
 
 type Props = {
   task: Task | null

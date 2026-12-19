@@ -23,11 +23,18 @@ export function normalizePriority(raw: string | null | undefined): TaskPriority 
   return (raw && PRIORITY_RANK[raw]) || 'medium'
 }
 
+// Design hybrid R2: the strong red (fail/down) is reserved for exceptions
+// (BLOCKED, stalled, errors). HIGH is importance, so it takes the softer warm
+// --prio accent and is the only warm priority; medium is a plain ink chip and
+// low is muted. The card and the task sheet both read this one map.
 export const PRIORITY_BADGE: Record<TaskPriority, string> = {
-  high: 'bg-fail-bg text-fail border-fail/40 font-semibold',
-  medium: 'bg-warn-bg text-warn border-warn/40',
+  high: 'bg-prio-bg text-prio border-prio/50 font-semibold',
+  medium: 'bg-muted-bg text-ink border-line',
   low: 'bg-muted-bg text-muted border-line',
 }
+
+/** The card's right-edge mark for a HIGH card (non-text, >= 3:1). */
+export const PRIORITY_HIGH_EDGE = 'border-r-2 border-r-prio'
 
 export function priorityBadgeClass(priority: string | null | undefined): string {
   return PRIORITY_BADGE[normalizePriority(priority)]
