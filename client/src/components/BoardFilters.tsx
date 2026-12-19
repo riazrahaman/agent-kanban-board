@@ -4,17 +4,32 @@ import { SEVERITY_COLORS, type SeverityFilter, type SeverityColor } from '../lib
 import { readStoredMobileFiltersOpen, writeStoredMobileFiltersOpen } from '../lib/uiSettings'
 import { isFilterActive } from '../lib/filterTasks'
 
-const SEVERITY_BUBBLES: Array<{ key: SeverityColor; tooltip: string }> = [
+/**
+ * Design hybrid R1: every bubble carries a letter (G / A / R, the RAG initials
+ * its tooltip already uses) so the filter is not colour-only, plus a short
+ * accessible name. The letter is a fixed near-black: the bubble fills are
+ * fixed hexes, not theme tokens, and #14130f measures 5.96:1 on green, 8.49:1
+ * on amber and 4.61:1 on red (pinned by lib/designHybrid.test.mjs).
+ */
+export const SEVERITY_CUE_INK = '#14130f'
+
+const SEVERITY_BUBBLES: Array<{ key: SeverityColor; letter: string; label: string; tooltip: string }> = [
   {
     key: 'green',
+    letter: 'G',
+    label: 'Green severity: separation held',
     tooltip: 'GREEN: separation held — active stages covered by 2+ different agents',
   },
   {
     key: 'amber',
+    letter: 'A',
+    label: 'Amber severity: solo-run',
     tooltip: 'AMBER: solo-run — one agent held 2–3 active stages of the same card',
   },
   {
     key: 'red',
+    letter: 'R',
+    label: 'Red severity: solo-run severe',
     tooltip: 'RED: solo-run severe — same agent walked 4+ active stages — built, reviewed, validated and/or closed its own work',
   },
 ]
@@ -81,8 +96,8 @@ function SeverityFilterBubbles({
   const clear = () => onChange([])
 
   return (
-    <div className="flex items-center gap-1.5">
-      {SEVERITY_BUBBLES.map(({ key, tooltip }) => {
+    <div role="group" aria-label="Filter by solo-run severity" className="flex items-center gap-1.5">
+      {SEVERITY_BUBBLES.map(({ key, letter, label, tooltip }) => {
         const selected = severity.includes(key)
         return (
           <span key={key} className="inline-flex pointer-coarse:p-2.5 pointer-coarse:-m-2.5">
@@ -90,14 +105,16 @@ function SeverityFilterBubbles({
               type="button"
               onClick={() => toggle(key)}
               aria-pressed={selected}
+              aria-label={label}
+              data-severity-cue={letter}
               title={tooltip}
               className={[
-                'flex h-4 w-4 items-center justify-center rounded-[50%] transition-transform active:scale-[0.92]',
+                'flex h-4 w-4 items-center justify-center rounded-[50%] focus-visible:outline-offset-4 font-sans text-[9px] font-bold leading-none transition-transform active:scale-[0.92]',
                 selected ? 'ring-2 ring-offset-1 ring-ink ring-offset-surface' : '',
               ].join(' ')}
-              style={{ backgroundColor: SEVERITY_COLORS[key] }}
+              style={{ backgroundColor: SEVERITY_COLORS[key], color: SEVERITY_CUE_INK }}
             >
-              <span className="sr-only">{tooltip}</span>
+              <span aria-hidden="true">{letter}</span>
             </button>
           </span>
         )
@@ -107,14 +124,14 @@ function SeverityFilterBubbles({
           type="button"
           onClick={clear}
           aria-pressed={severity.length === 0}
+          aria-label="Show all severities"
           title="Show all severities"
           className={[
-            'flex h-4 w-4 items-center justify-center rounded-[50%] border border-line bg-muted-bg text-[9px] font-mono text-muted transition-transform active:scale-[0.92]',
+            'flex h-4 w-4 items-center justify-center rounded-[50%] focus-visible:outline-offset-4 border border-line bg-muted-bg text-[9px] font-mono text-muted transition-transform active:scale-[0.92]',
             severity.length === 0 ? 'ring-2 ring-offset-1 ring-ink ring-offset-surface' : '',
           ].join(' ')}
         >
           <span aria-hidden="true">·</span>
-          <span className="sr-only">Show all severities</span>
         </button>
       </span>
     </div>
@@ -171,7 +188,7 @@ export default function BoardFilters({
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder="Filter tasks…"
           aria-label="Filter tasks by search term"
-          className="w-full border border-line bg-surface px-2.5 py-1.5 pr-6 font-mono text-[11px] text-ink placeholder:text-muted focus:outline-none sm:py-1 pointer-coarse:min-h-11 pointer-coarse:pr-11"
+          className="w-full border border-line bg-surface px-2.5 py-1.5 pr-6 font-sans text-[11px] text-ink placeholder:text-muted sm:py-1 pointer-coarse:min-h-11 pointer-coarse:pr-11"
         />
         {search && (
           <button
@@ -226,9 +243,9 @@ export default function BoardFilters({
           onChange={(e) => onPriorityChange(e.target.value)}
           aria-label="Filter tasks by priority"
           title="Filter by priority"
-          className="max-w-full border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-ink focus:outline-none sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[10rem]"
+          className="max-w-full border border-line bg-surface px-2 py-1.5 font-sans text-[11px] text-ink sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[10rem]"
         >
-          <option value="all">All Priorities</option>
+          <option value="all">All priorities</option>
           <option value="high">High (P0 / P1)</option>
           <option value="medium">Medium (P2)</option>
           <option value="low">Low (P3)</option>
@@ -239,9 +256,9 @@ export default function BoardFilters({
           onChange={(e) => onAssigneeChange(e.target.value)}
           aria-label="Filter tasks by assignee"
           title="Filter by assignee"
-          className="max-w-full border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-ink focus:outline-none sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[10rem]"
+          className="max-w-full border border-line bg-surface px-2 py-1.5 font-sans text-[11px] text-ink sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[10rem]"
         >
-          <option value="all">All Assignees</option>
+          <option value="all">All assignees</option>
           <option value="unassigned">Unassigned</option>
           {assignees.map((agent) => (
             <option key={agent} value={agent.toLowerCase()}>
@@ -260,9 +277,9 @@ export default function BoardFilters({
             onChange={(e) => onHarnessChange(e.target.value)}
             aria-label="Filter tasks by harness"
             title="Filter by agent harness (any stage or the last actor)"
-            className="max-w-full border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-ink focus:outline-none sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[10rem] max-[56.25rem]:group-data-[docked=true]/filters:hidden"
+            className="max-w-full border border-line bg-surface px-2 py-1.5 font-sans text-[11px] text-ink sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[10rem] max-[56.25rem]:group-data-[docked=true]/filters:hidden"
           >
-            <option value="all">All Harnesses</option>
+            <option value="all">All harnesses</option>
             {harnesses.map((name) => (
               <option key={name} value={name}>
                 {name}
@@ -276,7 +293,7 @@ export default function BoardFilters({
           onChange={(e) => onSortChange(e.target.value as 'priority' | 'updated' | 'id')}
           aria-label="Sort tasks within columns"
           title="Column ordering (persisted for this browser)"
-          className="max-w-full border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-ink focus:outline-none sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[12rem]"
+          className="max-w-full border border-line bg-surface px-2 py-1.5 font-sans text-[11px] text-ink sm:py-1 pointer-coarse:min-h-11 group-data-[docked=true]/filters:min-w-0 group-data-[docked=true]/filters:max-w-[12rem]"
         >
           <option value="priority">Sort: Priority</option>
           <option value="updated">Sort: Updated</option>

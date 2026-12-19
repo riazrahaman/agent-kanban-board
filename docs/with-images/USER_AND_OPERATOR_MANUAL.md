@@ -1,7 +1,7 @@
 # Agent Kanban Board — User & Operator Manual
 
 **Audience:** AI Swarm Architects, Autonomous Loop Runners, DevOps Engineers, and Human Operators  
-**System:** Agent Kanban Board v3.25.1
+**System:** Agent Kanban Board v3.26.0
 
 ---
 
@@ -415,9 +415,9 @@ flowchart TD
 A toolbar (`BoardFilters.tsx`) operates the board view. On desktop it is docked into the header, which reads left to right as three groups: what you are looking at (title, **Board / About** tabs, project picker), narrowing it down (these filters), and who you are (task count, agent id, token, help, bug report and theme, right-aligned). From 1880px wide the filters share the single header row; below that they take a second header row of their own. The tabs and the picker never move when the filters appear or disappear. On phones, and on touch tablets under 1024px, the toolbar stays above the board:
 
 - **Search:** live substring filter matching task id, title, description, branch and assigned agent, with an inline `×` clear button.
-- **Priority filter:** `All Priorities` / `High (P0 / P1)` / `Medium (P2)` / `Low (P3)` — normalizes the triage ratings before matching.
-- **Assignee filter:** `All Assignees` / `Unassigned` / one entry per agent currently holding work.
-- **Harness filter (v3.22.0):** `All Harnesses` / one entry per harness named on any card (a stage harness or the last actor's). Shown only when at least one card carries harness attribution; in the docked desktop header it is hidden below 900px, where it would add a header row. Not persisted; Reset clears it.
+- **Priority filter:** `All priorities` / `High (P0 / P1)` / `Medium (P2)` / `Low (P3)` — normalizes the triage ratings before matching.
+- **Assignee filter:** `All assignees` / `Unassigned` / one entry per agent currently holding work.
+- **Harness filter (v3.22.0):** `All harnesses` / one entry per harness named on any card (a stage harness or the last actor's). Shown only when at least one card carries harness attribution; in the docked desktop header it is hidden below 900px, where it would add a header row. Not persisted; Reset clears it.
 - **Sort selector:** orders cards inside every column — `Sort: Priority` (default: high → medium → low, server recency within a rank), `Sort: Updated` (most recently updated first), or `Sort: Task ID` (lexical). The choice is persisted in this browser (`localStorage kanban.sort`) and re-applied on every live update.
 - **Reset:** appears only while a filter is active and clears all of them.
 - **Columns (column colours):** pick an accent per column. Every pick is saved to the server: in a project view it is that project's palette, in the **all projects** view it is the board-wide palette that every project without its own palette inherits. Saved colours come back on reload, in other browsers, and live in every open tab. Saving needs the master unlock (§5.3.1), or a token that is authorised for the project (the admin or shared token for the board-wide palette). A pick the server refuses is put back at once and the popover says what would save it, from what the server reports for this browser: "Not saved. Enter the master password in the header token box to save column colours." when the server withholds card details from this browser or reports a valid unlock (either means a master password is configured); "Not saved. Enter an API token in the header token box to save column colours." when the server serves this browser card details without an unlock, which covers a board with no master password and a board token that may read but not save here (on a master-password board too); and "Not saved. Enter a credential that may save column colours in the header token box." when the server could not say. Nothing is kept only in the browser. A palette that an earlier version stored only in one browser is not migrated: choose the colours once more after unlocking.

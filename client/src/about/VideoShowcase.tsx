@@ -93,7 +93,7 @@ export function VideoShowcase() {
             type="button"
             onClick={togglePlay}
             aria-label="Play video walkthrough"
-            className="group absolute inset-0 flex items-center justify-center bg-black/30 hover:bg-black/20 transition-colors cursor-pointer"
+            className="group absolute inset-0 flex items-center justify-center bg-black/30 hover:bg-black/20 transition-colors cursor-pointer focus-visible:-outline-offset-2 focus-visible:outline-white"
           >
             <div className="flex h-16 w-16 items-center justify-center border border-white/40 bg-black/75 text-white backdrop-blur-md transition-transform group-hover:scale-105">
               <span className="ml-1 text-2xl font-mono leading-none">▶</span>

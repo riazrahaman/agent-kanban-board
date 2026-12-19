@@ -432,9 +432,12 @@ export default function About({ version, visit, bugReportEnabled, onReportBug }:
                         e.preventDefault()
                         scrollTo(s.id)
                       }}
-                      className={`flex-none border px-3.5 py-1.5 font-mono text-[13px] uppercase tracking-wider whitespace-nowrap transition-colors ${
+                      // Inset focus ring: `.about-toc-strip` scrolls (overflow-x),
+                      // which clips an outside ring. On the ink-filled active
+                      // pill the ring flips to the page colour to stay visible.
+                      className={`flex-none border px-3.5 py-1.5 font-mono text-[13px] uppercase tracking-wider whitespace-nowrap transition-colors focus-visible:-outline-offset-2 ${
                         isActive
-                          ? 'border-ink bg-ink font-medium text-bg'
+                          ? 'border-ink bg-ink font-medium text-bg focus-visible:outline-bg'
                           : 'border-line bg-surface text-muted hover:border-ink hover:text-ink'
                       }`}
                     >

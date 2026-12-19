@@ -257,7 +257,7 @@ export default function BugReportDialog({ open, siteKey, onClose }: Props) {
                   onChange={(e) => setTitle(e.target.value)}
                   maxLength={TITLE_MAX}
                   required
-                  className="mt-1.5 w-full border border-line bg-bg px-2.5 py-1.5 text-sm text-ink placeholder:text-muted focus:border-ink focus:outline-none pointer-coarse:min-h-11 pointer-coarse:text-base"
+                  className="mt-1.5 w-full border border-line bg-bg px-2.5 py-1.5 text-sm text-ink placeholder:text-muted focus:border-ink pointer-coarse:min-h-11 pointer-coarse:text-base"
                   placeholder="Short summary"
                 />
                 {titleError && <p className="mt-1 font-mono text-[11px] text-fail">{titleError}</p>}
@@ -282,7 +282,7 @@ export default function BugReportDialog({ open, siteKey, onClose }: Props) {
                   maxLength={DESCRIPTION_MAX}
                   required
                   rows={8}
-                  className="mt-1.5 w-full resize-none border border-line bg-bg px-2.5 py-1.5 text-sm text-ink placeholder:text-muted focus:border-ink focus:outline-none pointer-coarse:text-base"
+                  className="mt-1.5 w-full resize-none border border-line bg-bg px-2.5 py-1.5 text-sm text-ink placeholder:text-muted focus:border-ink pointer-coarse:text-base"
                   placeholder="Bug: what did you expect, what happened instead, steps to reproduce. Feature: what you want and why."
                 />
                 {descriptionError && (
