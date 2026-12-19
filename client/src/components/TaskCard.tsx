@@ -8,7 +8,7 @@ import { harnessChipLabel, harnessChipTitle } from '../lib/harness'
 import { decodeStored } from '../sanitize'
 import { normalizePriority, priorityBadgeClass, PRIORITY_HIGH_EDGE } from '../priority'
 import { LOCKED_HINT, isDetailsLocked } from '../lib/detailLock'
-import { reclaimBadge, stallCountdown, type StallTone } from '../lib/stall'
+import { reclaimBadge, stallCountdown, waitChip, type StallTone } from '../lib/stall'
 import { useNow } from '../lib/useNow'
 
 type Props = {
@@ -59,6 +59,28 @@ function StallChip({ task }: { task: Task }) {
       title={stall.title}
     >
       {stall.label}
+    </span>
+  )
+}
+
+/**
+ * v3.29.0: "waiting: CI · until 14:05" while a holder-declared wait is in the
+ * future. Quiet (line border, muted text) on purpose: a declared wait is the
+ * normal, healthy way to hold a card across CI or an owner decision. Own
+ * component for the same reason as StallChip: only it subscribes to the clock,
+ * so it disappears by itself once the wait ends.
+ */
+function WaitChip({ task }: { task: Task }) {
+  const now = useNow()
+  const wait = waitChip(task, now, decodeStored)
+  if (!wait) return null
+  return (
+    <span
+      data-testid="wait-chip"
+      className="max-w-full min-w-0 truncate border border-line bg-surface px-1 py-0.5 font-sans text-[11px] leading-4 text-muted"
+      title={wait.title}
+    >
+      {wait.label}
     </span>
   )
 }
@@ -175,6 +197,7 @@ function TaskCard({
 
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {stallChecked && <StallChip task={task} />}
+          {task.waiting_until && <WaitChip task={task} />}
           {reclaim && (
             <span
               data-testid="reclaim-badge"

@@ -929,6 +929,14 @@ export class GitYamlStorage {
         harness: task.last_actor.harness ?? null,
       };
     }
+    // v3.29.0: a holder-declared wait. Written only while set, so a card that
+    // never waited round-trips byte-for-byte unchanged.
+    if (task.waiting_until) {
+      cardData.waiting_until = task.waiting_until;
+      cardData.waiting_reason = task.waiting_reason ?? null;
+      cardData.waiting_by = task.waiting_by ?? null;
+      cardData.waiting_since = task.waiting_since ?? null;
+    }
     if (task.archived_at) cardData.archived_at = task.archived_at;
     // Deep-review: keep soft-delete/restore provenance (was silently dropped,
     // which made git trash retention anchor on `updated` instead of

@@ -705,7 +705,8 @@ router.post('/:id/logs', asyncHandler(async (req, res) => {
   const result = await store.appendLog(
         req.params.id, agentId, message, resolveProjectFromReq(req),
         // v3.22.0: the caller's role + validated harness ride on the entry.
-        { ...(guard || {}), caller: req.caller || {} },
+        // v3.29.0: optional holder-declared bounded wait { reason, for_ms }.
+        { ...(guard || {}), caller: req.caller || {}, wait: req.body?.wait },
         );
   if (result.error) {
     if (result.status === 409 && result.details) {
@@ -716,7 +717,7 @@ router.post('/:id/logs', asyncHandler(async (req, res) => {
         status: 409,
          });
      }
-    return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
+    return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' || result.reason === 'not_lease_holder' ? { reason: result.reason } : {}) });
        }
   res.status(200).json(store.withStallFields(result.task));
 }));
@@ -782,7 +783,7 @@ router.post('/:id/comments', asyncHandler(async (req, res) => {
         status: 409,
          });
      }
-    return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
+    return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' || result.reason === 'not_lease_holder' ? { reason: result.reason } : {}) });
        }
   res.status(200).json(store.withStallFields(result.task));
 }));

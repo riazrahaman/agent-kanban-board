@@ -488,6 +488,9 @@ export const SUMMARY_TASK_FIELDS = Object.freeze([
   // Derived lease-clock fields (store/leases.js withStallFields): timing only,
   // no prose, so a summary reader can still render the stall countdown.
   'stall_deadline_at', 'stall_window_ms',
+  // v3.29.0: when a declared wait ends (timing only). waiting_reason is prose
+  // and stays withheld from summary readers like every other free text.
+  'waiting_until',
 ]);
 
 /** Metadata keys the card face renders (the estimate chip). */
