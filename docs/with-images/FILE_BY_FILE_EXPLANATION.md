@@ -603,7 +603,7 @@ inherited from `referencedProjects`).
 #### Client Libraries (`client/src/lib/`)
 - **`theme.ts`:** Pure tri-state theme resolution helpers (`parseStoredMode`, `resolveMode`, `nextMode`, `isDark`, `modeLabel`, `themeToggleTitle`, `THEME_STORAGE_KEY`) — Auto/Light/Dark, v2.17.0.
 - **`status.ts`:** `CANONICAL_STATUSES` and `ACTIVE_STATUSES` matching backend definitions.
-- **`filterTasks.ts`:** Pure filter predicate — live substring search (id/title/description/branch/assigned_agent), normalized-priority filter, and assignee filter including `unassigned`. Guarded by `filterTasks.test.mjs`.
+- **`filterTasks.ts`:** Pure filter predicate — live substring search (id/title/description/branch/assigned_agent/project), normalized-priority filter, and assignee filter including `unassigned`. Guarded by `filterTasks.test.mjs`.
 - **`boardSort.ts`:** Column ordering for the board — `sortTasks(tasks, sort)` over `priority | updated | id` (stable, non-mutating; priority reuses `PRIORITY_WEIGHT`), plus `readStoredSort`/`writeStoredSort` persisting the choice under `localStorage kanban.sort` so column order survives SSE snapshots and reloads. Guarded by `boardSort.test.mjs`.
 - **`columnColors.ts`:** v2.5.0 column-color palette module — token ids, literal `ACCENT_CLASS`/`SWATCH_CLASS` maps (Tailwind JIT requires literal class strings), `DEFAULT_COLUMN_COLORS` (mirrors the server stock palette), `resolveColumnAccent(status, colors)`, and `isStockPalette`. Guarded by `columnColors.test.mjs`.
 - **`dashboardMetrics.ts`:** Pure computations behind the metrics dashboard (total/backlog/wip/blocked/done counts, average cycle time, overdue/stalled). Guarded by `dashboardMetrics.test.mjs`.

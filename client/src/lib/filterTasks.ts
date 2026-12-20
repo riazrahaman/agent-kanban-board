@@ -67,14 +67,15 @@ export function filterTasks(tasks: Task[], criteria: FilterCriteria): Task[] {
   }
 
   return tasks.filter((task) => {
-    // 1. Search filter: matches task id, title, description, branch, or assigned_agent
+    // 1. Search filter: matches task id, title, description, branch, assigned_agent, or project
     if (searchLower) {
       const idMatch = task.id.toLowerCase().includes(searchLower)
+      const projectMatch = (task.project || '').toLowerCase().includes(searchLower)
       const titleMatch = (task.title || '').toLowerCase().includes(searchLower)
       const descMatch = (task.description || '').toLowerCase().includes(searchLower)
       const branchMatch = (task.branch || '').toLowerCase().includes(searchLower)
       const agentMatch = (task.assigned_agent || '').toLowerCase().includes(searchLower)
-      if (!idMatch && !titleMatch && !descMatch && !branchMatch && !agentMatch) {
+      if (!idMatch && !titleMatch && !descMatch && !branchMatch && !agentMatch && !projectMatch) {
         return false
       }
     }

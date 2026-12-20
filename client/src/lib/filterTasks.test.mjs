@@ -88,6 +88,23 @@ test('filters tasks by search matching id or branch', () => {
   assert.equal(byBranch[0].id, 'TASK-2')
 })
 
+test('filters tasks by search matching project name', () => {
+  const tasks = [
+    { ...SAMPLE_TASKS[0], id: 'P-1', project: 'Alpha-Proj' },
+    { ...SAMPLE_TASKS[1], id: 'P-2', project: 'alpha-proj' },
+    { ...SAMPLE_TASKS[2], id: 'P-3', project: 'beta' },
+  ]
+  const alpha = filterTasks(tasks, { search: 'ALPHA', priority: 'all', assignee: 'all', severity: [] })
+  assert.deepEqual(alpha.map((t) => t.id), ['P-1', 'P-2'])
+
+  const none = filterTasks(tasks, { search: 'gamma', priority: 'all', assignee: 'all', severity: [] })
+  assert.equal(none.length, 0, 'no match when project differs')
+
+  const noProject = [{ ...SAMPLE_TASKS[0], id: 'P-4', project: undefined }]
+  assert.doesNotThrow(() => filterTasks(noProject, { search: 'alpha', priority: 'all', assignee: 'all', severity: [] }))
+  assert.equal(filterTasks(noProject, { search: 'alpha', priority: 'all', assignee: 'all', severity: [] }).length, 0)
+})
+
 test('filters tasks by priority matching normalized rank', () => {
   const high = filterTasks(SAMPLE_TASKS, { search: '', priority: 'high', assignee: 'all', severity: [] })
   // TASK-1 (high) and TASK-2 (P0) both normalize to high
