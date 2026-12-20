@@ -1,7 +1,7 @@
 # Agent Kanban Board — User & Operator Manual
 
 **Audience:** AI Swarm Architects, Autonomous Loop Runners, DevOps Engineers, and Human Operators  
-**System:** Agent Kanban Board v3.29.2
+**System:** Agent Kanban Board v3.29.3
 
 ---
 
@@ -403,7 +403,7 @@ flowchart TD
 ### 5.1.1 Filter, Sort & Export Toolbar
 A toolbar (`BoardFilters.tsx`) operates the board view. On desktop it is docked into the header, which reads left to right as three groups: what you are looking at (title, **Board / About** tabs, project picker), narrowing it down (these filters), and who you are (task count, agent id, token, help, bug report and theme, right-aligned). From 1880px wide the filters share the single header row; below that they take a second header row of their own. The tabs and the picker never move when the filters appear or disappear. On phones, and on touch tablets under 1024px, the toolbar stays above the board:
 
-- **Search:** live substring filter matching task id, title, description, branch and assigned agent, with an inline `×` clear button.
+- **Search:** live substring filter matching task id, title, description, branch, assigned agent and project name, with an inline `×` clear button.
 - **Priority filter:** `All priorities` / `High (P0 / P1)` / `Medium (P2)` / `Low (P3)` — normalizes the triage ratings before matching.
 - **Assignee filter:** `All assignees` / `Unassigned` / one entry per agent currently holding work.
 - **Harness filter (v3.22.0):** `All harnesses` / one entry per harness named on any card (a stage harness or the last actor's). Shown only when at least one card carries harness attribution; in the docked desktop header it is hidden below 900px, where it would add a header row. Not persisted; Reset clears it.
