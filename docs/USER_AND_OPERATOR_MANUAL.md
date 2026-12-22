@@ -1,7 +1,7 @@
 # Agent Kanban Board — User & Operator Manual
 
 **Audience:** AI Swarm Architects, Autonomous Loop Runners, DevOps Engineers, and Human Operators  
-**System:** Agent Kanban Board v3.29.5
+**System:** Agent Kanban Board v3.29.6
 
 ---
 
@@ -171,7 +171,7 @@ The same bot can also send you a **full backup of the board once a day**, an off
 - **What is sent.** A `kanban-backup-YYYY-MM-DD-HHMM.tar.gz` of a consistent snapshot (taken under the mutation lock) of **all** data: every project, archive, trash, settings, journal, spill and audit file, plus `backup-manifest.json`. No board data is stripped; the one thing left out is the `.secrets/` directory (the master-password unlock signing secret, 3.18.1). It is a few hundred KB to a few MB compressed (Telegram bots accept up to 50 MB; a larger archive is refused with a text alert instead).
 - **Privacy.** The archive contains every task's text and Telegram bot chats are not end-to-end encrypted: use a private chat that only you can read. Credentials are env vars, not data, so they are not in the archive.
 - **Reliability.** A failed send retries twice, then posts a short failure alert; the bot token is redacted from every error. A marker file (`<backup root>/.telegram-last-sent`) stops a restart or deploy from re-sending within 24 h, and a missed run (or the first boot) is caught up about a minute after startup. It never affects a request.
-- **Restore.** Download the file, `tar -xzf kanban-backup-<date>.tar.gz`, then run `scripts/restore-backup.mjs` on the extracted `<timestamp>/` directory (`docs/RESTORE.md`).
+- **Restore.** Download the file, `tar -xzf kanban-backup-<date>.tar.gz`, then run `scripts/restore-backup.mjs` on the extracted `<timestamp>/` directory with the service stopped (`docs/RESTORE.md`). Live board data already in the target is moved to `backups/.pre-restore-<timestamp>/`, not mixed in or deleted (v3.29.6).
 
 ### 3.1.2 Ask the Board (v3.4.0 backend · v3.5.0 console · v3.7.0 Ollama provider · v3.11.0 card history · v3.12.0 source index)
 

@@ -6,7 +6,7 @@ UI header is read live from `server/package.json` via `GET /api/health`, so a
 version bump here is what the running board reports.
 
 Release boundaries are also tagged in git (`v0.1.0`, `v1.0.0`, `v2.0.0`,
-`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`, `v3.24.0`, `v3.25.0`, `v3.25.1`, `v3.26.0`, `v3.27.0`, `v3.28.0`, `v3.29.0`, `v3.29.1`, `v3.29.2`, `v3.29.3`, `v3.29.4`, `v3.29.5`) — see `git tag -n`.
+`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`, `v3.24.0`, `v3.25.0`, `v3.25.1`, `v3.26.0`, `v3.27.0`, `v3.28.0`, `v3.29.0`, `v3.29.1`, `v3.29.2`, `v3.29.3`, `v3.29.4`, `v3.29.5`, `v3.29.6`) — see `git tag -n`.
 
 **Versioning policy.** Every user-visible change bumps `server/package.json`
 (the UI reads it live), with the same number mirrored into the root
@@ -15,6 +15,34 @@ compatible fixes and polish bump the **patch** version; breaking changes bump
 the **major** version. Each release gets a `## [x.y.z] — YYYY-MM-DD` section
 here **and** an annotated git tag. Do not let work accumulate under
 `## [Unreleased]` across a shipped change.
+
+## [3.29.6] - 2026-12-22
+
+Fixes in `scripts/restore-backup.mjs`. The server is unchanged.
+
+### Fixed
+
+- **Snapshots without a base file are accepted.** The script refused (exit code 2) any snapshot with neither the default project's `tasks.json` nor a non-empty `tasks/` directory. A small default-project board that has not been compacted yet has only `tasks.json.journal.jsonl`, so its valid snapshots were refused. Now any non-empty board file is enough: a base file, a journal, `tasks/`, `archive/`, `trash/`, settings, `spill/`, or git cards next to a manifest. An empty snapshot, or a directory with no board data, is still refused.
+- **An in-place restore gives the snapshot's data.** The script copied over the live files. If a project had been compacted after the snapshot, its newer base file made the server ignore the restored journal and keep the newer data; a leftover live journal could also replay newer changes over a restored base file. The script now first moves live board data to `<data-dir>/backups/.pre-restore-<timestamp>/` and prints that path. This covers the default project, named projects, archive, trash, settings, spill files, `--default-into` and `--git-into`. It also covers a custom `KANBAN_DATA_FILE` name in a snapshot without a manifest.
+- **Unknown arguments are refused.** The script ignored options it did not know, so `--dryrun` performed a real restore. Unknown, repeated, incomplete or surplus arguments now give a usage error before anything is touched.
+
+### Changed
+
+- After an in-place restore, projects and cards created after the snapshot are no longer on the board. They are kept in the `.pre-restore-<timestamp>/` folder. Nothing is deleted, and backup rotation never removes that folder: delete it yourself once the restore is verified.
+- `.secrets/`, the data directory's own `backups/`, the `.git` of a separate `--git-into` target and files that are not board data stay in place. A git project named `backups` is kept aside like any other. With the git root at or inside the data directory, the snapshot holds its own `.git`, so the live one is moved aside. Any other live file that the snapshot also holds, such as `audit.jsonl`, is moved aside instead of being overwritten.
+- `archive/` and `trash/` are moved whole, except in a `--default-into` directory, which may be shared: there only project files are moved.
+- If a file cannot be moved, the files already moved are put back and nothing is restored. A copy that fails halfway is not rolled back; the script names the folder with the previous files.
+- The script refuses a target that is the snapshot directory or lies inside it (also when the path is spelled in another letter case on a case-insensitive filesystem), a target inside `<data-dir>/backups/`, `--default-into` for a snapshot without a manifest, a snapshot that lies inside a folder it would have to move, and an unsafe `live_file` path in the manifest.
+- `--dry-run` also lists what would be moved aside. It still writes nothing.
+
+### Documentation
+
+- `docs/RESTORE.md`: the manual workarounds for both problems are removed and the new behaviour is described, with its limits: nothing detects a running server, some git cards can remain, and later snapshots can include `.pre-restore-*` folders when `KANBAN_DATA_DIR` is unset. The health check now comes before stopping the service.
+
+### Tests
+
+- A `.git` file held by a snapshot (linked worktree) is no longer copied over the target's own.
+- New `kanban.restorebackup.test.js` (26 tests), including one that starts the server on a data directory restored in place. Server suite 1542 -> 1567; client unchanged at 485.
 
 ## [3.29.5] - 2026-12-22
 
@@ -3629,7 +3657,7 @@ make N heartbeat calls and any job longer than the TTL lost its lease.
 
 ### Quality gates
 Server suite: 433 tests (66 suites). Client suite: 120 tests. New coverage in
-`server/test/kanban.leasewindow.test.js` (25 tests) plus `kanban.lease.test.js`
+`server/test/kanban.leasewindow.test.js` (26 tests) plus `kanban.lease.test.js`
 additions; the per-task window, bulk renewal, and holder-write gates were each
 falsified (6/3/3 red) then restored byte-exact.
 

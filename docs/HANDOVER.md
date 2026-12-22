@@ -392,7 +392,8 @@ mirror under `archive/`; inline overflow spills to `spill/<project>/<id>.jsonl`.
 
 **Backups** (`store.js`): off unless `KANBAN_BACKUP_ENABLED` is truthy. Interval
 `KANBAN_BACKUP_INTERVAL_MS` (600000), rotate `KANBAN_BACKUP_KEEP` (10) snapshots
-under `<data>/backups/<timestamp>/`. `scripts/restore-backup.mjs` restores one.
+under `<data>/backups/<timestamp>/`. `scripts/restore-backup.mjs` restores one
+and moves live board data in its way to `<data>/backups/.pre-restore-<timestamp>/`.
 
 **Daily Telegram backup** (`telegramBackup.js`, v3.17.0): with
 `KANBAN_TELEGRAM_BACKUP_ENABLED` plus the bot token/chat id, a full `.tar.gz` of
@@ -634,7 +635,7 @@ Plus the auth/storage/deploy keys the board needs in production, e.g.
 
 ## 13. Current state & next steps
 
-**Current release: `3.29.5`** (2026-12-22), merged to `main`, tagged `v3.29.5`
+**Current release: `3.29.6`** (2026-12-22), merged to `main`, tagged `v3.29.6`
 and published as a GitHub Release, with CI green on `main`. Railway redeploys
 from `main` once CI passes, so `/api/health` is the check for what the board is
 actually running — and since v3.9.5 its `deploy_drift` block answers that
@@ -700,6 +701,7 @@ previous build).
 | `3.29.3` | Board search also matches the project name. |
 | `3.29.4` | Documentation only: every document brought in line with the shipped code, redundant copies removed. |
 | `3.29.5` | Accessibility: warning and dark accent text contrast, the task sheet as a modal dialog, reduced motion. |
+| `3.29.6` | `restore-backup` accepts journal-only snapshots and moves live files aside on an in-place restore, and refuses unknown options. |
 
 ### The one worth reading twice
 
@@ -751,8 +753,8 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
   `server/data`.
 - **`aboutContent.ts` trust counts must be bumped whenever a test is added.**
   `client/src/lib/about.test.mjs` counts the real suite sizes from the files and
-  fails if `TRUST_METRICS` drifts. As of v3.29.5 it declares `1482` server / `485`
-  client (declarations in the files, so lower than the server runner's 1542), and the About hero and numbers strip read those values from the
+  fails if `TRUST_METRICS` drifts. As of v3.29.6 it declares `1508` server / `485`
+  client (declarations in the files, so lower than the server runner's 1568), and the About hero and numbers strip read those values from the
   constant rather than repeating them in JSX.
 - **The reaper returns cards to `READY`, but some comments/changelog wording still
   says `BACKLOG`.** `reclaimTaskInner`, `unlockTaskInner`, `reclaimTask` and
@@ -790,4 +792,4 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 
 ---
 
-*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-22 for v3.29.5.*
+*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-22 for v3.29.6.*
