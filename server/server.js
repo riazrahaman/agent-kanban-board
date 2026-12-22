@@ -27,6 +27,7 @@ import { createSecurityHeadersMiddleware } from './middleware/securityHeaders.js
 import { staticCacheControl, setStaticHeaders } from './utils/staticCache.js';
 import { createBugReportsRouter } from './routes/bugReports.js';
 import { createAskRouter } from './routes/ask.js';
+import { createTelegramWebhookRouter } from './routes/telegramWebhook.js';
 import { formatLine, log as emitLog, logError, logWarn } from './logger.js';
 import { MASTER_PASSWORD_MIN_LENGTH, masterPasswordConfigured, masterUnlockKey, redactTaskDetails, unlockSecretFallbackReason, unlockSecretPersisted } from './masterUnlock.js';
 
@@ -417,6 +418,9 @@ export function createApp(opts = {}) {
   // `opts.ask` lets tests inject a fake fetch/clock/env/store; production
   // passes nothing and the router reads real env + global fetch.
   app.use('/api/ask', createAskRouter(opts.ask));
+  // Inbound Telegram webhook: authenticated by X-Telegram-Bot-Api-Secret-Token
+  // (fail-closed 404 when unconfigured), so it must mount before auth too.
+  app.use('/api/telegram/webhook', createTelegramWebhookRouter(opts.telegramWebhook));
   app.use(createAuthMiddleware());
   app.use(createRateLimitMiddleware());
 
