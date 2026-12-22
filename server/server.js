@@ -28,8 +28,13 @@ import { staticCacheControl, setStaticHeaders } from './utils/staticCache.js';
 import { createBugReportsRouter } from './routes/bugReports.js';
 import { createAskRouter } from './routes/ask.js';
 import { createTelegramWebhookRouter } from './routes/telegramWebhook.js';
+import { registerQueryCommands } from './routes/telegramCommands.js';
 import { formatLine, log as emitLog, logError, logWarn } from './logger.js';
 import { MASTER_PASSWORD_MIN_LENGTH, masterPasswordConfigured, masterUnlockKey, redactTaskDetails, unlockSecretFallbackReason, unlockSecretPersisted } from './masterUnlock.js';
+
+// Register read-only Telegram query commands (/status, /blocked, /stalled,
+// /card, /logs, /metrics, /health) at module load.
+registerQueryCommands();
 
 // ---------------------------------------------------------------------------
 // SEC-05 (v2.6.0) — cap concurrent SSE streams.
