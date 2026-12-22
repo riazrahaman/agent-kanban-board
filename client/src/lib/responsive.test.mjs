@@ -1,5 +1,5 @@
 // MOB-5 regression guard: the mobile-responsive invariants introduced by
-// "feat(client): make the board mobile-friendly" (a9bdcd4) must not silently
+// "feat(client): make the board mobile-friendly" (c2d4e7d) must not silently
 // regress. This is a *source-contract* test in the same spirit as the server's
 // DESIGN.md guard in server/test/kanban.test.js: it reads the real client
 // source off disk and asserts the responsive contract holds.

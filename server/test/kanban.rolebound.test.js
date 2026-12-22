@@ -410,7 +410,7 @@ describe('§2.3d — credential-bound roles (v3.8.0)', () => {
   });
 });
 
-describe('§2.3d-rv — review findings on 5d2d4bc (stream tickets, parser ambiguities)', () => {
+describe('§2.3d-rv — review findings on 62a486a (stream tickets, parser ambiguities)', () => {
   let tmpDir;
   let server;
   let baseUrl;

@@ -177,7 +177,7 @@ test('3. two x-api-token credentials with the same key do NOT replay', async () 
   try {
     // Same project, same key, same X-Agent-Id: only the credential differs.
     // It must isolate the namespace, or caller B replays A's card and B's card
-    // is never created (the 5f787d1 bug).
+    // is never created (the 1a68a5a bug).
     const first = await jsonRequest('/api/tasks', {
       method: 'POST',
       headers: apiTokenHeaders('iso-token-a', 'shared-agent', { 'Idempotency-Key': 'shared-key' }),

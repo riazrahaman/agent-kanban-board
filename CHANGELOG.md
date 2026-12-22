@@ -1801,7 +1801,7 @@ Trust metrics: **695 server + 301 client**.
     must equal the server list, and the Ask module must import rather than copy it.
   - `server/test/kanban.stageowners.test.js` now expects the tester under the
     READY_TO_SHIP stage key.
-- **The version-bump guard caught a real omission.** Commit `90b2572` changed
+- **The version-bump guard caught a real omission.** Commit `07c509a` changed
   `server/state-machine.js` but left the version at 3.9.3, so CI failed in nine
   seconds and Railway (`checkSuites: true`) skipped the deploy. This release
   carries that change with the bump and changelog it was missing.
@@ -4355,8 +4355,8 @@ Server suite: 270 tests across 41 suites, 0 failures (adds backup-status and hea
 ### Fixed
 
 - **Reclaim false-positives.** Two features added days apart contradicted each other:
-  per-stage ownership (`c75a881`) deliberately made `patchTask` write only `stage_owners`
-  and leave `assigned_agent` as the lease holder, while orphan normalization (`a0b8980`)
+  per-stage ownership (`a47a81d`) deliberately made `patchTask` write only `stage_owners`
+  and leave `assigned_agent` as the lease holder, while orphan normalization (`a741d16`)
   then declared any *ownerless active* task "structurally stuck, always reclaim" with no
   grace period. The documented orchestrator flow enters a stage with a status-only `PATCH`,
   so every card driven into `BUILDING`/`IN_REVIEW`/`IN_TEST` was reverted to `BACKLOG` by
