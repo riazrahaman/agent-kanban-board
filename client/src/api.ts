@@ -197,6 +197,31 @@ export async function assignTask(
   return handleVersionedResponse<Task>(res)
 }
 
+/**
+ * Privileged unblock endpoint: moves a BLOCKED card back to READY, resets
+ * `consecutive_reclaims`, and releases any stale owner/lease/claim.
+ */
+export async function unblockTask(
+  project: string,
+  taskId: string,
+  expectedVersion: number,
+  reason?: string,
+): Promise<Task> {
+  const trimmedReason = reason?.trim()
+  const res = await fetch(
+    withProject(`${API_BASE}/tasks/${encodeURIComponent(taskId)}/unblock`, project),
+    {
+      method: 'POST',
+      headers: mutationHeaders({ project, version: expectedVersion, expected_version: expectedVersion }),
+      body: JSON.stringify({
+        expected_version: expectedVersion,
+        ...(trimmedReason ? { reason: trimmedReason } : {}),
+      }),
+    },
+  )
+  return handleVersionedResponse<Task>(res)
+}
+
 export async function appendLog(
   id: string,
   agentId: string,

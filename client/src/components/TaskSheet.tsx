@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Task } from '../types'
-import { addComment, appendLog, assignTask } from '../api'
+import { addComment, appendLog, assignTask, ConflictError, unblockTask } from '../api'
+import { readStoredToken } from '../lib/authToken'
+import { normalizeStatus } from '../status.js'
 import { normalizePriority, PRIORITY_BADGE } from '../priority'
 import { formatStageOwners } from '../lib/stageOwners'
 import { decodeStored } from '../sanitize'
@@ -31,8 +33,26 @@ export default function TaskSheet({ task, onClose }: Props) {
   const [commentError, setCommentError] = useState<string | null>(null)
   const [assigning, setAssigning] = useState(false)
   const [assignError, setAssignError] = useState<string | null>(null)
+  const [unblocking, setUnblocking] = useState(false)
+  const [unblockError, setUnblockError] = useState<string | null>(null)
 
   const open = !!task
+  const isBlocked = !!task && normalizeStatus(task.status) === 'BLOCKED'
+  const hasStoredToken = readStoredToken().trim().length > 0
+  const canUnblock = isBlocked && hasStoredToken
+  const BLOCK_KIND_LABELS: Record<string, string> = {
+    dependency: 'dependency',
+    needs_input: 'needs input',
+    capability: 'capability',
+    transient: 'transient',
+    scheduled: 'scheduled',
+  }
+  const blockKindLabel = isBlocked && task?.block_kind
+    ? (BLOCK_KIND_LABELS[task.block_kind] ?? task.block_kind.replace(/_/g, ' '))
+    : null
+  const blockRecurrences = task?.block_recurrences ?? 0
+  const consecutiveReclaims = task?.consecutive_reclaims ?? 0
+  const isBlockEscalated = isBlocked && (task?.block_escalated === true || blockRecurrences >= 2)
 
   // A double-click on a card opens the sheet with its FIRST click, and the
   // second click then lands on this backdrop, which used to close the sheet
@@ -78,7 +98,8 @@ export default function TaskSheet({ task, onClose }: Props) {
   const lastTaskId = useRef<string | null>(null)
   useEffect(() => {
     if (task) lastTaskId.current = task.id
-  }, [task])
+    setUnblockError(null)
+  }, [task?.id, task?.status])
   useModalDialog({
     open,
     panelRef: sheetRef,
@@ -89,6 +110,23 @@ export default function TaskSheet({ task, onClose }: Props) {
         ? null
         : document.querySelector<HTMLElement>(`[data-id="${CSS.escape(lastTaskId.current)}"]`),
   })
+
+  async function handleUnblock() {
+    if (!task) return
+    setUnblocking(true)
+    setUnblockError(null)
+    try {
+      await unblockTask(task.project, task.id, task.version)
+    } catch (err) {
+      if (err instanceof ConflictError) {
+        setUnblockError(`Conflict: card advanced to v${err.currentVersion}. Refresh and try again.`)
+      } else {
+        setUnblockError(err instanceof Error ? err.message : 'Failed to unblock card')
+      }
+    } finally {
+      setUnblocking(false)
+    }
+  }
 
   // v2.11.0 (opt-operator-assignment): a privileged token can assign a card to a
   // named agent (or release it). Reuses the sheet's Agent ID field as the target.
@@ -259,6 +297,57 @@ export default function TaskSheet({ task, onClose }: Props) {
                   {decodeStored(task.description) || 'No description provided.'}
                 </p>
               </section>
+
+              {isBlocked && (
+                <section data-testid="blocked-breaker-section" className="border border-line bg-muted-bg/50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
+                      Blocked State
+                    </h3>
+                    {blockKindLabel && (
+                      <span
+                        data-testid="sheet-block-kind-badge"
+                        className={`border px-1.5 py-0.5 font-sans text-[11px] leading-4 ${isBlockEscalated ? 'border-fail bg-fail-bg text-fail' : 'border-warn bg-warn-bg text-warn'}`}
+                      >
+                        {blockKindLabel}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] tabular-nums text-muted">
+                    <span>consecutive reclaims: <span className="text-ink">{consecutiveReclaims}</span></span>
+                    <span>recurrences: <span className="text-ink">{blockRecurrences}</span></span>
+                    {task.max_retries != null && (
+                      <span>max retries: <span className="text-ink">{task.max_retries}</span></span>
+                    )}
+                  </div>
+                  {isBlockEscalated && (
+                    <p
+                      data-testid="block-escalated-notice"
+                      className="border border-fail bg-fail-bg px-2 py-1 font-sans text-[11px] leading-snug text-fail"
+                    >
+                      Escalated after repeated blocks or reclaims. Operator review recommended before retrying.
+                    </p>
+                  )}
+                  {canUnblock && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        data-testid="unblock-button"
+                        onClick={handleUnblock}
+                        disabled={unblocking}
+                        className="border border-line bg-surface px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider text-ink transition-colors hover:bg-muted-bg active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:min-h-11"
+                      >
+                        {unblocking ? 'Unblocking…' : 'Unblock → Ready'}
+                      </button>
+                      {unblockError && (
+                        <p className="mt-1.5 font-mono text-[11px] text-fail break-words [overflow-wrap:anywhere]">
+                          {unblockError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
 
               {task.stage_owners && Object.keys(task.stage_owners).length > 0 && (
                 <section>
