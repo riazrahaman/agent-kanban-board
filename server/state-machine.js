@@ -124,8 +124,11 @@ export function canRoleTransition(role, fromStatus, toStatus) {
     return true;
   }
 
-  // BLOCKED transition is runner/admin/privileged-only, no regular agent sets it manually
+  // BLOCKED transitions (entry and exit) are runner/admin/privileged-only; no regular agent sets or clears it manually
   if (to === STATUSES.BLOCKED) {
+    return false;
+  }
+  if (from === STATUSES.BLOCKED && to !== STATUSES.BLOCKED) {
     return false;
   }
 

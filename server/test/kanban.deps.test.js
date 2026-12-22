@@ -268,6 +268,44 @@ describe('KB-11 dependency-gated claiming (§2.5)', () => {
       assert.equal(store.getTask('off-a').status, 'BLOCKED', 'disabled auto-promote leaves the dependent BLOCKED');
       process.env.KANBAN_AUTO_PROMOTE = 'true';
       });
+
+  it('10b. auto-promote unlocks block_kind dependency/null/undefined and skips non-dependency kinds', async () => {
+    await jsonRequest(baseUrl, '/api/tasks', { method: 'POST', headers: headers('builder'), body: taskBody('bk-dep', 'BK DEP') });
+    const specs = [
+      { id: 'bk-kind-dep', block_kind: 'dependency', expectUnlock: true },
+      { id: 'bk-kind-null', block_kind: null, expectUnlock: true },
+      { id: 'bk-kind-undef', block_kind: undefined, expectUnlock: true },
+      { id: 'bk-kind-input', block_kind: 'needs_input', expectUnlock: false },
+      { id: 'bk-kind-cap', block_kind: 'capability', expectUnlock: false },
+      { id: 'bk-kind-trans', block_kind: 'transient', expectUnlock: false },
+      { id: 'bk-kind-sched', block_kind: 'scheduled', expectUnlock: false },
+    ];
+    for (const s of specs) {
+      await jsonRequest(baseUrl, '/api/tasks', {
+        method: 'POST',
+        headers: headers('builder'),
+        body: taskBody(s.id, s.id, { depends_on: ['bk-dep'], status: 'BLOCKED' }),
+      });
+      const t = store.getTask(s.id);
+      if (s.block_kind === undefined) {
+        delete t.block_kind;
+      } else {
+        t.block_kind = s.block_kind;
+      }
+      store.setTaskInMemory(t);
+    }
+
+    await driveToDone(baseUrl, 'bk-dep');
+
+    for (const s of specs) {
+      const got = store.getTask(s.id).status;
+      if (s.expectUnlock) {
+        assert.equal(got, 'READY', `${s.id} (block_kind=${String(s.block_kind)}) must auto-unlock to READY`);
+      } else {
+        assert.equal(got, 'BLOCKED', `${s.id} (block_kind=${String(s.block_kind)}) must stay BLOCKED`);
+      }
+    }
+  });
 });
 
 describe('KB-11b dependency-gated PATCH (§2.5) — PATCH is not a side door around claim', () => {

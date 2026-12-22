@@ -134,6 +134,33 @@ describe('AgentOS 8-state state-machine module', () => {
       assert.equal(canRoleTransition(role, 'IN_PROGRESS', 'BLOCKED'), false);
     }
 
+    // Nobody unprivileged can exit BLOCKED manually
+    const nonPrivilegedRoles = ['planner', 'builder', 'reviewer', 'tester', 'validator', 'releaser'];
+    const exitTargets = ['READY', 'PLANNING', 'IN_PROGRESS', 'IN_REVIEW', 'VALIDATION', 'BACKLOG'];
+    for (const role of nonPrivilegedRoles) {
+      for (const target of exitTargets) {
+        assert.equal(
+          canRoleTransition(role, 'BLOCKED', target),
+          false,
+          `${role} must not exit BLOCKED to ${target}`,
+        );
+      }
+      // BLOCKED -> BLOCKED (no-op) remains allowed
+      assert.equal(canRoleTransition(role, 'BLOCKED', 'BLOCKED'), true, `${role} BLOCKED -> BLOCKED no-op allowed`);
+    }
+
+    // Privileged roles may exit BLOCKED
+    for (const role of ['runner', 'system', 'human', 'admin']) {
+      for (const target of exitTargets) {
+        assert.equal(
+          canRoleTransition(role, 'BLOCKED', target),
+          true,
+          `${role} may exit BLOCKED to ${target}`,
+        );
+      }
+      assert.equal(canRoleTransition(role, 'BLOCKED', 'BLOCKED'), true, `${role} BLOCKED -> BLOCKED no-op allowed`);
+    }
+
     // planner role
     assert.equal(canRoleTransition('planner', 'BACKLOG', 'READY'), true);
     assert.equal(canRoleTransition('planner', 'READY', 'PLANNING'), true);

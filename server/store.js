@@ -1528,6 +1528,7 @@ async function maybeUnlockDependentsInner(completedRef, nowMs, completedProject)
   for (const t of tasks.slice()) {
     if (t.status !== STATUSES.BLOCKED) continue;
     if (t.project !== doneProject) continue;
+    if (t.block_kind !== 'dependency' && t.block_kind !== undefined && t.block_kind !== null) continue;
     const deps = Array.isArray(t.depends_on) ? t.depends_on : [];
     if (!deps.some((dep) => dependencyKey(dep, t.project) === doneKey)) continue;
       // Only unlock when *every* dep is now DONE (the last-dep-completes case).
