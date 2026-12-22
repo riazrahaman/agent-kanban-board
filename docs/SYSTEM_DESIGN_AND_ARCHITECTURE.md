@@ -1,6 +1,6 @@
 # Agent Kanban Board — System Design & Architecture Specification
 
-**System Version:** 3.29.6<br>
+**System Version:** 3.30.0<br>
 **Target Environment:** Local-first Autonomous AI Agent Swarms & Human Ops Oversight  
 **Repository:** `agent-kanban-board`
 
@@ -581,3 +581,34 @@ sequenceDiagram
 Verified in production on a live redeploy with two real SSE streams attached:
 the retired container logged `ended 2 open event stream(s)` and
 `closed cleanly in 1ms`.
+
+---
+
+## 10. Reclaim Circuit Breaker & Two-Way Telegram Control Bot (v3.30.0)
+
+### 10.1 `BLOCKED` Exit Guard & Reclaim Circuit Breaker
+
+- **Privileged-only `BLOCKED` transitions:** `canRoleTransition` in `server/state-machine.js` denies both entry into and exit from `BLOCKED` for regular agent roles. Dependency auto-unlock only fires when `block_kind === 'dependency'` or `block_kind` is unset (`null`); cards parked with `needs_input`, `capability`, `transient`, or `scheduled` stay `BLOCKED` until a privileged caller intervenes.
+- **Circuit breaker fields** (validated in `server/task-fields.js`, backfilled in `server/store.js`, driven by `server/store/leases.js`):
+  - `block_kind`: `'dependency' | 'needs_input' | 'capability' | 'transient' | 'scheduled' | null`
+  - `consecutive_reclaims`: server-owned integer incremented on every reclaim, reset to `0` on `DONE` or `POST /api/tasks/:id/unblock`
+  - `block_recurrences`: server-owned integer counting circuit-breaker trips (persisted across unblock, cleared on `DONE`)
+  - `block_escalated`: boolean set `true` once `block_recurrences >= 2`
+  - `max_retries`: optional per-card override of `KANBAN_MAX_RECLAIMS` (`0` disables the breaker for that card)
+- **Tripping behavior:** when `consecutive_reclaims >= effectiveLimit` (`KANBAN_MAX_RECLAIMS`, default `3`; `0` disables), the reaper parks the card in `BLOCKED`, records `block_kind`, logs `circuit_breaker_tripped`, and emits the `circuit_breaker_tripped` signal on the diff bus (`notifier.js`, webhooks, SSE, audit).
+- **`POST /api/tasks/:id/unblock`:** privileged endpoint (`expected_version` / `If-Match`) that moves a `BLOCKED` card to `READY`, resets `consecutive_reclaims` to `0`, releases any stale owner/lease/claim, and keeps `block_kind`, `block_recurrences`, and `block_escalated` until `DONE`.
+
+### 10.2 Two-Way Telegram Control Bot
+
+Mounted in `server/server.js` **before** board auth/rate-limit middleware (mirroring `/api/bug-reports` and `/api/ask`), with independent strict security gates:
+
+- **`server/routes/telegramWebhook.js` (`POST /api/telegram/webhook`)**:
+  - Fail-closed (`404`) unless all four env vars are set: `KANBAN_TELEGRAM_BOT_TOKEN`, `KANBAN_TELEGRAM_CHAT_ID`, `KANBAN_TELEGRAM_WEBHOOK_SECRET`, `KANBAN_TELEGRAM_ALLOWED_USER_IDS`.
+  - Constant-time verification of `X-Telegram-Bot-Api-Secret-Token` (`401` on mismatch).
+  - Enforces both `chat.id === KANBAN_TELEGRAM_CHAT_ID` and `from.id ∈ KANBAN_TELEGRAM_ALLOWED_USER_IDS` for both messages and `callback_query` updates (unauthorized senders receive `200 { ok: true, ignored: true }`).
+  - Destructive commands (`/delete`, `/purge`, `/hard-delete`, `/rm`) are unconditionally refused.
+  - All accepted commands/callbacks audit `actor: "tg:<user_id>"` with `adminCredential: false`.
+- **`server/routes/telegramCommands.js`**: read-only in-process query commands (`/status`, `/blocked`, `/stalled`, `/card`, `/logs`, `/metrics`, `/health`). Never calls the server over HTTP, so `KANBAN_READ_AUTH=token` cannot break them.
+- **`server/routes/telegramActions.js`**: safe operator mutations (`/unblock`, `/block`, `/comment`, `/assign`, `/priority`, `/backup`), inline callbacks (`unblock:<project>:<id>[:<version>]`, `logs:<project>:<id>`), and reply-to-alert comment routing via bounded alert message map.
+- **`server/routes/telegramAsk.js`**: `/ask <question>` reusing `server/askKnowledge.js` in-process with ASCII-only outbound header validation and HTML-escaped `<= 4096` char replies.
+- **`server/telegramDigest.js`**: optional periodic digest push (`KANBAN_TELEGRAM_DIGEST_INTERVAL_MS`, default `0` = disabled), started only from `startServer()` with `timer.unref()`.

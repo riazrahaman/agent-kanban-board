@@ -1,7 +1,7 @@
 ---
 name: kanban
 description: "Strict Kanban-first orchestrator for delegated builds, tasks, and feature workflows using agent-kanban-board. Use when managing tasks on a kanban board, orchestrating builder, reviewer, and tester agent workflows, or deploying the local agent-kanban-board server."
-version: 3.29.6
+version: 3.30.0
 ---
 
 # Kanban Orchestrator Protocol
@@ -9,6 +9,10 @@ version: 3.29.6
 Load this skill when a delegated build/feature task is initiated using an agent Kanban board. You are a **Strict Orchestrator (Admin)**. You do not write code directly; you manage the state machine, the board, and the workers.
 
 > **Install this skill:** copy this `kanban/` directory into your opencode skills directory — either project-local `.opencode/skills/kanban/` or global `~/.config/opencode/skills/kanban/`. The directory name must match the `name:` in the frontmatter above (`kanban`).
+
+- **`BLOCKED`** is privileged-only on both **entry and exit** (`canRoleTransition` in `server/state-machine.js`). Regular agent roles cannot clear `BLOCKED` via `PATCH`. Dependency auto-unlock only fires when `depends_on` is satisfied (`block_kind === 'dependency'` or untyped); cards parked with `needs_input`, `capability`, `transient`, or `scheduled` stay `BLOCKED` until a privileged caller uses `POST /tasks/:id/unblock` (resets `consecutive_reclaims` to 0, releases owner/lease, keeps `block_kind`, `block_recurrences`, `block_escalated` until `DONE`) or moves the card explicitly.
+- **`POST /tasks/:id/unblock?project=<name>`** — privileged unblock (`expected_version` / `If-Match`) transitioning `BLOCKED → READY`.
+- **Reclaim circuit breaker** — `KANBAN_MAX_RECLAIMS` (default `3`, `0` disables) tracks `consecutive_reclaims`; on threshold the reaper parks the card in `BLOCKED` with `block_kind` (`transient`/`capability`/`needs_input`/`dependency`/`scheduled`), increments `block_recurrences`, sets `block_escalated` at `>= 2`, and emits `circuit_breaker_tripped`.
 
 ## 1. Environment & Local Deployment
 
