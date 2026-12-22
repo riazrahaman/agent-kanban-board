@@ -57,7 +57,7 @@
   --down: #9f2f2d;   --down-bg: #f9e7e3;
   --pass: var(--up);       --pass-bg: var(--up-bg);
   --fail: var(--down);     --fail-bg: var(--down-bg);
-  --warn: #8A6A12;         --warn-bg: #f6efdc;   /* 4.89:1 */
+  --warn: #886812;         --warn-bg: #f6efdc;   /* 4.53:1 on its tint, 5.03:1 on --surface */
   /* Design hybrid R2: HIGH priority is importance, not trouble, so it gets its
      own burnt-ochre accent and the strong red (--fail/--down) is reserved for
      exceptions (BLOCKED, stalled, errors). 5.28:1 on --prio-bg, 5.95:1 on
@@ -94,8 +94,9 @@
   --scroll-thumb-hover: rgba(169, 183, 203, 0.55);
   /* mint emerald: pass/done/healthy (--c-data) */
   --up: #3dd6a8;   --up-bg: rgba(61, 214, 168, 0.16);
-  /* coral orange: fail/down (--accent / --c-ship) */
-  --down: #ff7a55; --down-bg: rgba(255, 122, 85, 0.18);
+  /* coral orange: fail/down (--accent / --c-ship) — lightened from the Field
+     Guide's #ff7a55, which read 4.35:1 on its tint on a hovered card */
+  --down: #ff815e; --down-bg: rgba(255, 122, 85, 0.18);
   /* amber gold: warn/caution (--c-lang) */
   --warn: #f2c14e; --warn-bg: rgba(242, 193, 78, 0.16);
   /* soft orange-ochre: HIGH priority (not the coral danger token).
@@ -107,8 +108,9 @@
      #5ea0ff so text-live on bg-live-bg on --surface clears 4.5:1 AA (was
      4.49:1, failing by a hair) */
   --live: #6aa8ff; --live-bg: rgba(106, 168, 255, 0.12);
-  /* violet purple: review/test (--c-app) */
-  --test: #b38cff; --test-bg: rgba(179, 140, 255, 0.16);
+  /* violet purple: review/test (--c-app) — lightened from #b38cff (4.31:1 on
+     its tint on a hovered card) */
+  --test: #b793ff; --test-bg: rgba(179, 140, 255, 0.16);
 }
 
 /* Design hybrid R1: ONE focus indicator for every focusable element - a solid
@@ -599,6 +601,20 @@ body {
 .dark .about-code {
   background-color: color-mix(in srgb, var(--color-ink) 8%, var(--color-bg));
   color: var(--color-ink);
+}
+
+/* Reduced motion: no keyframe animation and no tweened change (sheet slide,
+   hover scale, colour fades); every state still applies, just at once. Two
+   things CSS cannot reach are handled in the components: SVG `<animate>`
+   (about/Ask.tsx) and scripted smooth scrolling (Board.tsx, About.tsx). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+  }
 }
 
 /* Crisp document scrollbars */

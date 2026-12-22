@@ -4,7 +4,7 @@ import { getVisibleColumns, groupTasks } from '../board-model.js'
 import Column from './Column'
 import { resolveColumnAccent, type ColumnColors } from '../lib/columnColors'
 import { PHONE_LAYOUT_QUERY } from '../lib/scrollLock'
-import { useMediaQuery } from '../lib/useMediaQuery'
+import { REDUCED_MOTION_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import { PHONE_CARD_LIMIT, columnAlignTarget, snappedColumnIndex } from '../lib/phoneBoard'
 
 type Props = {
@@ -132,7 +132,8 @@ export default function Board({ tasks, onOpen, showProject = false, columnColors
     const first = el.children[0] as HTMLElement | undefined
     const step =
       first && first.offsetWidth > 0 ? first.offsetWidth + 16 : COLUMN_STEP
-    el.scrollBy({ left: dir * step, behavior: 'smooth' })
+    const reduceMotion = window.matchMedia?.(REDUCED_MOTION_QUERY).matches
+    el.scrollBy({ left: dir * step, behavior: reduceMotion ? 'auto' : 'smooth' })
   }
 
   return (

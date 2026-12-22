@@ -73,10 +73,12 @@ Rules for agents calling the API:
   hand-off to another agent, and `null` when nobody holds the card.
   `POST /tasks/:id/logs` accepts `expected_claim_id` and answers
   `409 claim_id_mismatch`, writing nothing, when it differs.
-- A lease past `claim_expires_at` is never renewed by its former holder
-  (v3.29.1), even before the reaper sweeps it. Their log or `PATCH` is still
-  recorded but renews nothing; a heartbeat or re-claim gets
-  `409 not_lease_holder`. A `BLOCKED` card is exempt.
+- In an active stage, a lease past `claim_expires_at` cannot be renewed by its
+  former holder (v3.29.1), even before the reaper sweeps it. Their log or
+  `PATCH` is still recorded but renews nothing; a heartbeat or re-claim gets
+  `409 not_lease_holder`. On a `BLOCKED` card a heartbeat or a holder `PATCH`
+  still renews a lapsed lease, and a `PATCH` to an active stage re-arms it; a
+  log does not.
 
 ## Architecture
 

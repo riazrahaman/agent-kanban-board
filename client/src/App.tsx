@@ -668,6 +668,9 @@ export default function App() {
     if (!railDrawerShown) return
     if (!window.matchMedia?.('(min-width: 48rem)').matches) railCloseRef.current?.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent) => {
+      // A task sheet opened from the drawer sits on top of it and makes it
+      // inert: that Escape belongs to the sheet, not to the drawer below.
+      if (e.defaultPrevented || railCloseRef.current?.closest('[inert]')) return
       if (e.key === 'Escape') closeRail()
     }
     document.addEventListener('keydown', onKey)
@@ -884,8 +887,11 @@ export default function App() {
      // padding adds env(safe-area-inset-top) (0 on desktop, so header height
      // there is unchanged) so it can sit under the status bar.
      <div className="app-shell flex h-screen flex-col bg-bg text-ink">
+        {/* While the task sheet is open, the header and <main> are inert:
+            the sheet is a modal dialog and focus must stay inside it. */}
         <header
           ref={headerRef}
+          inert={openTask ? true : undefined}
           data-controls-open={headerOpen ? 'true' : 'false'}
           className="app-header flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line bg-surface px-3 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top,0px))] sm:px-4 sm:pb-2.5 sm:pt-[calc(0.625rem+env(safe-area-inset-top,0px))]">
           <div className="flex shrink-0 items-center gap-3">
@@ -1161,8 +1167,8 @@ export default function App() {
                into the PRECEDING sibling's own box, not just the row gap,
                so it was dropped. The real fix is on the api-token input
                below: its width is cut by exactly this icon's footprint
-               (pointer-type-aware) only across the md–lg band where the
-               row is otherwise tight (see its comment) so the two headers
+               (pointer-type-aware) at every width from md up (see
+               tokenInputBugIconClawback above) so the two headers
                stay byte-for-byte identical in height at every width. */}
            <div className="flex shrink-0 items-stretch">
              {bugReportEnabled && (
@@ -1211,7 +1217,7 @@ export default function App() {
             board pane is swapped for "Loading tasks…" on a project switch. */}
         {filtersDocked && filterSlot ? createPortal(boardFilters, filterSlot) : null}
 
-        <main className="app-main flex flex-1 overflow-hidden">
+        <main className="app-main flex flex-1 overflow-hidden" inert={openTask ? true : undefined}>
           <ErrorBoundary>
             {view === 'about' && (
               <About version={version} visit={visit}

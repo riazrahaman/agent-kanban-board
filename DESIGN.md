@@ -84,14 +84,14 @@ figures below are measured on `--surface`; see §11 for the tints.
 | Token | Utility pair | Light fg | Light bg | Dark fg | Dark bg | Meaning |
 |---|---|---|---|---|---|---|
 | `--up` / `--up-bg` | none; use `pass` | `#346538` | `#e8efe2` | `#3dd6a8` | `rgba(61,214,168,.16)` | Healthy / passing (source values) |
-| `--down` / `--down-bg` | none; use `fail` | `#9f2f2d` | `#f9e7e3` | `#ff7a55` | `rgba(255,122,85,.18)` | Trouble (source values) |
+| `--down` / `--down-bg` | none; use `fail` | `#9f2f2d` | `#f9e7e3` | `#ff815e` | `rgba(255,122,85,.18)` | Trouble (source values) |
 | `--pass` / `--pass-bg` | `text-pass` / `bg-pass-bg` | alias of `--up` | alias | alias | alias | Passing, ready to ship, done |
 | `--fail` / `--fail-bg` | `text-fail` / `bg-fail-bg` | alias of `--down` | alias | alias | alias | Exceptions only: blocked, stalled, errors |
-| `--warn` / `--warn-bg` | `text-warn` / `bg-warn-bg` | `#8A6A12` | `#f6efdc` | `#f2c14e` | `rgba(242,193,78,.16)` | Attention (4.89:1 light) |
+| `--warn` / `--warn-bg` | `text-warn` / `bg-warn-bg` | `#886812` | `#f6efdc` | `#f2c14e` | `rgba(242,193,78,.16)` | Attention (5.03:1 light) |
 | `--prio` / `--prio-bg` | `text-prio` / `bg-prio-bg` | `#94500f` | `#f8ecdc` | `#f59a3f` | `rgba(245,154,63,.16)` | High priority: burnt ochre (5.95:1 light, 7.13:1 dark) |
 | `--block` / `--block-bg` | `text-block` / `bg-block-bg` | `#4A4D52` | `#ece7db` | `#9ba6b8` | `rgba(155,166,184,.14)` | Neutral slate: the `PLANNING` stripe and column accent (8.20:1 light) |
 | `--live` / `--live-bg` | `text-live` / `bg-live-bg` | `#1F5673` | `#e4ecf0` | `#6aa8ff` | `rgba(106,168,255,.12)` | Running now (7.69:1 light) |
-| `--test` / `--test-bg` | `text-test` / `bg-test-bg` | `#6B4E9B` | `#ece5f5` | `#b38cff` | `rgba(179,140,255,.16)` | Verification stage — violet (6.4:1 light) |
+| `--test` / `--test-bg` | `text-test` / `bg-test-bg` | `#6B4E9B` | `#ece5f5` | `#b793ff` | `rgba(179,140,255,.16)` | Verification stage — violet (6.4:1 light) |
 
 Notes:
 
@@ -118,7 +118,9 @@ Notes:
 - The dark palette is a midnight-navy blueprint adopted from the Stack Field
   Guide (https://stack-field-guide.riazrahaman.com/#map): deep navy canvas,
   elevated navy card surface, crisp slate-blue borders, ice-white text, and
-  status tokens mapped to the Field Guide's category colors.
+  status tokens mapped to the Field Guide's category colors. Three of them
+  (`--live`, `--down`, `--test`) are a step lighter than the Guide's values, so
+  that their text clears 4.5:1 on its own tint.
 
 ---
 
@@ -477,8 +479,8 @@ use `FlowRow` from `about/primitives.tsx`: hairline dividers
 ### 7.7 Report a Bug/Request a feature sheet (`components/BugReportDialog.tsx`)
 
 Same slide-in shell as TaskSheet (§7.8, right-anchored `aside`, `fixed inset-0`
-scrim, `translate-x-full` ↔ `translate-x-0`), plus Escape-to-close, which
-TaskSheet does not have — the one other sheet on the board that is not a task.
+scrim, `translate-x-full` ↔ `translate-x-0`) and, like it, closed by Escape —
+the one other sheet on the board that is not a task.
 Two conventions it introduces that a future form should reuse:
 
 - **Char counter.** A right-aligned `font-mono text-[10px] tabular-nums
@@ -598,7 +600,17 @@ over a `bg-black/40 dark:bg-black/60` scrim.
   sans agent chip and a mono timestamp.
 - It closes from ✕ or the scrim. The scrim ignores clicks for the first 400ms
   (`BACKDROP_GUARD_MS`) and the tail of a double-click, so double-clicking a card
-  does not close what it just opened. There is no Escape handler.
+  does not close what it just opened.
+- **It is a modal dialog** (`lib/useModalDialog.ts`): `role="dialog"`,
+  `aria-modal="true"`, named by the card id and title through `aria-labelledby`.
+  - Escape closes it, unless something else already used the key press, an IME
+    composition is active, or another dialog is open on top. Over the phone rail
+    drawer, one Escape closes the sheet only.
+  - Focus moves to ✕ on open and back to the element that opened the sheet on
+    close, or to the card itself if that element is gone (a live update can move
+    a card to another column).
+  - While it is open, `App.tsx` makes the header and `<main>` `inert`, so focus
+    and pointer input stay in the sheet. The closed sheet is itself `inert`.
 - The comment, log and assignment forms are hidden at the owner's request
   (v3.18.2) and commented out, not deleted: agents write through the API.
 
@@ -667,7 +679,7 @@ ownership bubbles, Reset (only while a filter is active) and Columns.
 ## 9. Motion
 
 Deliberately minimal. The brand mark's live card uses Tailwind's
-`animate-pulse`, switched off under `prefers-reduced-motion`. Interaction
+`animate-pulse`. Interaction
 feedback is `transition-colors` on hover and `active:scale-[0.98]` on buttons
 (`0.95` on the board scroll buttons, `0.92` on the filter bubbles). Sheets slide
 in over 200ms.
@@ -676,8 +688,17 @@ The only tokenised animation is `animate-fadeIn` (`fadeIn 180ms ease-out`,
 opacity + a 2px rise), declared in `@theme`; its one user is the metrics
 dashboard, which is currently hidden (§7.5). It is the only `@keyframes` rule in
 the client. The Ask figure in About also loops SVG `<animate>` dots along its
-route lines (`about/Ask.tsx`), and those do not honour reduced motion. Add
-animation sparingly.
+route lines (`about/Ask.tsx`). Add animation sparingly.
+
+**Reduced motion** (`prefers-reduced-motion: reduce`) is honoured everywhere:
+
+- One media block in `index.css` turns off every CSS animation and makes every
+  transition instant, sheets included.
+- CSS cannot stop SVG `<animate>`, so the Ask figure does not render those
+  elements, and each dot rests at the start of its line. It reads the preference
+  through `useMediaQuery(REDUCED_MOTION_QUERY)`, so a change applies live.
+- Scripted smooth scrolling (the board's `‹`/`›` buttons, About's chapter jumps)
+  jumps instead. New scripted motion must check the preference itself.
 
 ---
 
@@ -712,12 +733,13 @@ WebKit's text autosizer from inflating prose independently of the
 
 - Text contrast on `--bg`: light is 14.73:1 (`--ink`) / 4.97:1 (`--muted`); dark
   is 15.30:1 / 8.85:1. Operational foregrounds on `--surface` range
-  4.89:1–8.20:1 in light.
-- On its own tint a foreground is lower. At full opacity every status and priority
-  badge clears 4.5:1 except light `--warn` on `--warn-bg`, which works out at 4.41:1 and is
-  used by the `IN_REVIEW` badge and the warning chips. `designHybrid.test.mjs`
-  checks only the `--prio` and `--fail` pairs. The Done column's `opacity-70`
-  lowers the contrast of everything in it.
+  5.03:1–8.20:1 in light.
+- On its own tint a foreground is lower, but at full opacity every pair in §2
+  clears 4.5:1 in both themes, on a card at rest and on a hovered one. The
+  tightest are light `--warn` (4.53:1) and `--muted` (4.59:1), and on a hovered
+  dark card `--test` (4.58:1) and `--fail` (4.55:1). `designHybrid.test.mjs`
+  computes every pair from `index.css` and fails below 4.5:1. The Done column's
+  `opacity-70` lowers the contrast of everything in it.
 - **One focus ring.** `:focus-visible` in `index.css` draws a solid 2px `--ink`
   outline at a 2px offset on every focusable element (v3.26.0). A component may
   change the offset, never remove the ring: cards and activity rows draw it

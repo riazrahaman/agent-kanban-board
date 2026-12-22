@@ -723,7 +723,7 @@ test('outside the phone layout html/body never scroll: overflow hidden both axes
 })
 
 test('TaskSheet\'s fixed <aside> does not carry app-shell and keeps its header clear of the status bar', () => {
-  const asideTag = taskSheetSource.match(/<aside\b[\s\S]{0,400}?\}\s*>/)?.[0] ?? ''
+  const asideTag = taskSheetSource.match(/<aside\b[\s\S]{0,800}?\}\s*>/)?.[0] ?? ''
   assert.ok(asideTag, 'TaskSheet.tsx must render the <aside> element')
   assert.doesNotMatch(
     asideTag,
@@ -879,7 +879,7 @@ test('TaskSheet description region stacks its sections and cannot be squeezed aw
 })
 
 test('TaskSheet <aside> scrolls when its fixed children exceed the viewport', () => {
-  const aside = taskSheetSource.match(/<aside\b[\s\S]{0,400}?\}\s*>/)?.[0]
+  const aside = taskSheetSource.match(/<aside\b[\s\S]{0,800}?\}\s*>/)?.[0]
   assert.ok(aside, 'TaskSheet.tsx must render the <aside> element')
 
   const tokens = aside

@@ -251,6 +251,37 @@ test('the --prio accent clears 4.5:1 text and 3:1 non-text, and differs from dan
   }
 })
 
+/** Follow a `var(--x)` alias to its literal value within one theme. */
+function resolve(t, name) {
+  const alias = t[name].match(/^var\(--([\w-]+)\)$/)
+  return alias ? resolve(t, alias[1]) : t[name]
+}
+
+test('every foreground token clears 4.5:1 on its own tint, the surface and the page, in both themes', () => {
+  // Discovered from index.css, so a new `--x` / `--x-bg` pair is covered too.
+  const names = Object.keys(LIGHT).filter((n) => LIGHT[`${n}-bg`])
+  for (const n of ['muted', 'pass', 'fail', 'warn', 'prio', 'block', 'live', 'test']) assert.ok(names.includes(n), `--${n} pair found`)
+  const low = []
+  const check = (label, fg, bg) => {
+    const ratio = contrast(fg, bg)
+    if (ratio < 4.5) low.push(`${label}: ${ratio.toFixed(2)}:1`)
+  }
+  for (const [theme, t] of [['light', LIGHT], ['dark', DARK]]) {
+    // A chip sits on a card, and a hovered card is bg-muted-bg/50 over surface.
+    const under = { surface: t.surface, page: t.bg, 'hovered card': over(t['muted-bg'], t.surface, 0.5) }
+    for (const name of names) {
+      const fg = resolve(t, name)
+      const tint = resolve(t, `${name}-bg`)
+      for (const [where, bg] of Object.entries(under)) {
+        check(`${theme} --${name} on --${name}-bg over ${where}`, fg, over(tint, bg))
+        check(`${theme} --${name} on ${where}`, fg, bg)
+      }
+    }
+    check(`${theme} --ink on --muted-bg`, t.ink, over(t['muted-bg'], t.surface))
+  }
+  assert.deepEqual(low, [], 'text pairs below 4.5:1')
+})
+
 test('BLOCKED uses the danger token on the status chip, card stripe and column accent', async () => {
   const { statusStyle } = await import('../status.js')
   const blocked = statusStyle('BLOCKED')

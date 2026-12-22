@@ -1,6 +1,6 @@
 # Agent Kanban Board — System Design & Architecture Specification
 
-**System Version:** 3.29.4<br>
+**System Version:** 3.29.5<br>
 **Target Environment:** Local-first Autonomous AI Agent Swarms & Human Ops Oversight  
 **Repository:** `agent-kanban-board`
 
@@ -242,7 +242,7 @@ flowchart LR
 
     classDef backlog fill:#f1f1ef,stroke:#787774,stroke-width:1px,color:#191b1e;
     classDef active fill:#e6eef2,stroke:#1f5673,stroke-width:2px,color:#1f5673;
-    classDef review fill:#f7f0e0,stroke:#8a6a12,stroke-width:2px,color:#8a6a12;
+    classDef review fill:#f7f0e0,stroke:#886812,stroke-width:2px,color:#886812;
     classDef blocked fill:#eeeeec,stroke:#4a4d52,stroke-width:2px,color:#4a4d52;
     classDef done fill:#edf3ec,stroke:#346538,stroke-width:2px,color:#346538;
 
@@ -382,15 +382,16 @@ A reader locked out by the master password still gets the timing fields, but not
 
 **Claim generations (v3.29.1).** The server issues a fresh `claim_id` on every claim, re-claim, assignment and hand-off to a different worker. Renewals and the holder's own transitions keep it; releasing the card clears it. `POST /api/tasks/:id/logs` accepts an optional `expected_claim_id`: a value that differs from the current `claim_id` gets `409 claim_id_mismatch` and nothing is written, so a delayed keep-alive cannot act on a newer claim.
 
-**A lapsed lease is never renewed (v3.29.1).** Once `claim_expires_at` has passed, no write by the former holder brings the lease back, even if the reaper has not swept the card yet:
+**A lapsed lease in an active stage cannot be renewed (v3.29.1).** Once `claim_expires_at` has passed, no write by the former holder brings the lease back, even if the reaper has not swept the card yet:
 
 | Write by the lapsed holder | Result |
 |---|---|
 | Single-card heartbeat (privileged callers included), or re-claim of the active card | `409 not_lease_holder` with a `hint` for recovery |
 | Log or `PATCH` | Accepted, but renews neither this lease nor the holder's other leases |
+| Log with a declared `wait` | `409 not_lease_holder` without a `hint`; nothing is written |
 | Bulk heartbeat (`POST /api/agents/:agent_id/heartbeat`) | `200`; the lapsed card is skipped |
 
-`BLOCKED` cards are exempt: they are never swept, and leaving `BLOCKED` for an active stage re-arms the owner's lease. A transition that hands the card to a different worker, or an operator's `/assign`, is a new grant and arms a fresh lease.
+A `BLOCKED` card is never swept, and its lapsed lease can come back: a single-card heartbeat (holder or privileged) or any `PATCH` by the holder renews it, and a `PATCH` to an active stage re-arms the owner's lease, whoever makes it. Logs, declared waits and the bulk heartbeat behave as in the table, and a re-claim gets `409 status_not_claimable`. A transition that hands the card to a different worker, or an operator's `/assign`, is a new grant and arms a fresh lease.
 
 `scripts/agent-watch.mjs` is the client side of this contract: it exits on a warning so a harness can wake the agent, or with `--keepalive` posts bounded waits for the holder.
 

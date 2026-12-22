@@ -7,6 +7,7 @@ import {
   writeStoredAskPass,
   AskError,
 } from '../lib/ask'
+import { REDUCED_MOTION_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import { Kicker } from './primitives'
 
 /**
@@ -42,6 +43,9 @@ function messageForAskError(err: unknown): string {
 
 export function AskArchitectureFigure() {
   const [mode, setMode] = useState<'both' | 'openrouter' | 'ollama'>('both')
+  // CSS cannot stop SVG `<animate>`, so under reduced motion the elements are
+  // not rendered and each dot rests at the start of its line (`cx="12"`).
+  const reduceMotion = useMediaQuery(REDUCED_MOTION_QUERY)
 
   return (
     <div className="border border-line bg-surface">
@@ -161,7 +165,7 @@ export function AskArchitectureFigure() {
               <svg className="w-full h-7 block my-1" viewBox="0 0 340 28" aria-hidden="true">
                 <line x1="8" y1="14" x2="332" y2="14" stroke="#38bdf8" strokeWidth="2.5" strokeDasharray="6 4" opacity="0.6" />
                 <circle cx="12" cy="14" r="4.5" fill="#38bdf8">
-                  <animate attributeName="cx" values="12;328" dur="2.2s" repeatCount="indefinite" />
+                  {!reduceMotion && <animate attributeName="cx" values="12;328" dur="2.2s" repeatCount="indefinite" />}
                 </circle>
               </svg>
               <div className="flex flex-wrap justify-between gap-1 font-mono text-[10px] text-muted">
@@ -190,7 +194,7 @@ export function AskArchitectureFigure() {
               <svg className="w-full h-7 block my-1" viewBox="0 0 340 28" aria-hidden="true">
                 <line x1="8" y1="14" x2="332" y2="14" stroke="var(--color-pass)" strokeWidth="2.5" strokeDasharray="6 4" opacity="0.6" />
                 <circle cx="12" cy="14" r="4.5" fill="var(--color-pass)">
-                  <animate attributeName="cx" values="12;328" dur="2.4s" repeatCount="indefinite" />
+                  {!reduceMotion && <animate attributeName="cx" values="12;328" dur="2.4s" repeatCount="indefinite" />}
                 </circle>
               </svg>
               <div className="flex flex-wrap justify-between gap-1 font-mono text-[10px] text-muted">
@@ -222,8 +226,8 @@ export function AskArchitectureFigure() {
                 <line x1="204" y1="9" x2="192" y2="19" stroke="var(--color-fail)" strokeWidth="2.5" />
                 <line x1="210" y1="14" x2="332" y2="14" stroke="var(--color-muted)" strokeWidth="1" strokeDasharray="2 4" opacity="0.3" />
                 <circle cx="12" cy="14" r="4.5" fill="var(--color-fail)">
-                  <animate attributeName="cx" values="12;198" dur="1.8s" repeatCount="indefinite" />
-                  <animate attributeName="opacity" values="1;1;0" dur="1.8s" repeatCount="indefinite" />
+                  {!reduceMotion && <animate attributeName="cx" values="12;198" dur="1.8s" repeatCount="indefinite" />}
+                  {!reduceMotion && <animate attributeName="opacity" values="1;1;0" dur="1.8s" repeatCount="indefinite" />}
                 </circle>
               </svg>
               <div className="flex flex-wrap justify-between gap-1 font-mono text-[10px] text-muted">
