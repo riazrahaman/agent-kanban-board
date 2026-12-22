@@ -20,6 +20,7 @@
  *     to the board, and scrubbed out of any error we log.
  */
 
+import crypto from 'node:crypto';
 import { onDiff, stallDeadlineMsFor, stallWindowMsFor, leaseExpiryMsFor, leaseWindowFor } from './store.js';
 
 export const DEFAULT_BOARD_URL = 'https://agent-kanban.riazrahaman.com';
@@ -29,11 +30,118 @@ export const DEFAULT_BOARD_URL = 'https://agent-kanban.riazrahaman.com';
 // per task per window at 80% of the stall window, before progress_stalled fires.
 // lease_warning is its lease-expiry twin: once per lease window at 80% of the
 // lease, before lease_expired fires.
-export const DEFAULT_EVENTS = ['lease_expired', 'orphan_normalized', 'progress_stalled', 'stall_warning', 'lease_warning'];
+// circuit_breaker_tripped fires when consecutive_reclaims hits the limit and
+// parks the card in BLOCKED.
+export const DEFAULT_EVENTS = [
+  'lease_expired',
+  'orphan_normalized',
+  'progress_stalled',
+  'stall_warning',
+  'lease_warning',
+  'circuit_breaker_tripped',
+];
 export const TELEGRAM_TEXT_LIMIT = 4096;
 export const DESCRIPTION_LIMIT = 300;
+export const TELEGRAM_CALLBACK_DATA_LIMIT = 64;
+export const ALERT_MESSAGE_MAP_MAX = 500;
 const SEND_TIMEOUT_MS = 5000;
 const MAX_RETRY_AFTER_S = 10;
+
+// Bounded in-memory maps (FIFO eviction) for reply-to-alert resolution and
+// short callback_data hashes when `<action>:<project>:<id>` exceeds 64 bytes.
+const alertMessageMap = new Map();
+const shortCallbackRefMap = new Map();
+
+function setBounded(map, key, value, max = ALERT_MESSAGE_MAP_MAX) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldestKey = map.keys().next().value;
+    map.delete(oldestKey);
+  }
+}
+
+export function recordAlertMessage(messageId, project, id) {
+  if (messageId === undefined || messageId === null) return;
+  if (!project || !id) return;
+  setBounded(alertMessageMap, String(messageId), { project: String(project), id: String(id) });
+}
+
+export function lookupAlertMessage(messageId) {
+  if (messageId === undefined || messageId === null) return null;
+  return alertMessageMap.get(String(messageId)) || null;
+}
+
+export function clearAlertMessageMap() {
+  alertMessageMap.clear();
+  shortCallbackRefMap.clear();
+}
+
+export function resolveCallbackRef(token) {
+  if (typeof token !== 'string' || !token.startsWith('#')) return null;
+  return shortCallbackRefMap.get(token.slice(1)) || null;
+}
+
+/**
+ * Build a Telegram inline-button callback_data string guaranteed to be
+ * strictly <= 64 UTF-8 bytes.
+ *
+ * Preferred format:
+ *   unblock:<project>:<id>:<version>   (falls back to without version if > 64B)
+ *   logs:<project>:<id>
+ *   <action>:#<16-hex>                 (bounded in-memory lookup if still > 64B)
+ */
+export function buildCallbackData(action, project, id, version = null) {
+  const act = String(action || '').trim().toLowerCase();
+  const proj = String(project || '').trim();
+  const taskId = String(id || '').trim();
+  const hasVer = Number.isInteger(version) && version >= 0;
+
+  if (hasVer) {
+    const withVer = `${act}:${proj}:${taskId}:${version}`;
+    if (Buffer.byteLength(withVer, 'utf8') <= TELEGRAM_CALLBACK_DATA_LIMIT) return withVer;
+  }
+
+  const base = `${act}:${proj}:${taskId}`;
+  if (Buffer.byteLength(base, 'utf8') <= TELEGRAM_CALLBACK_DATA_LIMIT) return base;
+
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${proj}:${taskId}`)
+    .digest('hex')
+    .slice(0, 16);
+  setBounded(shortCallbackRefMap, hash, {
+    project: proj,
+    id: taskId,
+    ...(hasVer ? { version } : {}),
+  });
+  return `${act}:#${hash}`;
+}
+
+/**
+ * Build inline keyboard buttons attached to BLOCKED / circuit_breaker_tripped
+ * alerts. Every button's callback_data is <= 64 UTF-8 bytes.
+ */
+export function buildAlertReplyMarkup(task) {
+  const project = task?.project || 'default';
+  const id = task?.id;
+  if (!id) return null;
+  const version = Number.isInteger(task?.version) ? task.version : null;
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: 'Unblock -> Ready',
+          callback_data: buildCallbackData('unblock', project, id, version),
+        },
+        {
+          text: 'Last 5 Logs',
+          callback_data: buildCallbackData('logs', project, id),
+        },
+      ],
+    ],
+  };
+}
 
 // ============================================================================
 // Config — read at call time (matches the reaper/backup convention in store.js
@@ -413,6 +521,39 @@ export function formatLeaseWarningMessage(event, cfg = notifierConfig(), opts = 
   return truncate(rows.join('\n'), TELEGRAM_TEXT_LIMIT);
 }
 
+/**
+ * Render the Telegram message for one `circuit_breaker_tripped` event: the card
+ * has been parked in BLOCKED after hitting its consecutive reclaim limit.
+ */
+export function formatCircuitBreakerMessage(event, cfg = notifierConfig(), opts = {}) {
+  const now = typeof opts.now === 'number' ? opts.now : (Number.isFinite(event.ts) ? event.ts : Date.now());
+  const task = event.task || {};
+  const project = task.project || event.project || '?';
+  const id = task.id || '?';
+  const at = fmtUtc(new Date(now).toISOString());
+  const rows = [
+    `\ud83d\udea8 <b>Circuit breaker tripped — card BLOCKED</b>`,
+    '',
+    line('Ref', `<code>${safe(`${project}:${id}`)}</code>`),
+    line('Project', `<b>${safe(project)}</b>`),
+    line('Task', `<b>${safe(id)}</b>`),
+    line('Title', safe(truncate(decodeStored(task.title), 500))),
+    line('Status', `<b>${safe(task.status || 'BLOCKED')}</b>`),
+    line('Block kind', task.block_kind ? safe(task.block_kind) : null),
+    line('Reason', event.reason ? safe(event.reason) : null),
+    line('Consecutive reclaims', Number.isInteger(task.consecutive_reclaims) ? String(task.consecutive_reclaims) : null),
+    line('Block recurrences', Number.isInteger(task.block_recurrences) ? String(task.block_recurrences) : null),
+    task.block_escalated ? `<b>Escalated:</b> yes (repeat block)` : null,
+    line('Held before', task.assigned_agent ? safe(task.assigned_agent) : 'none'),
+    line('Tripped at', at ? htmlEscape(at) : null),
+    '',
+    'Reply to this alert to comment on the card, or use the buttons below.',
+    '',
+    `<b>Board:</b> ${htmlEscape(`${cfg.boardUrl}/?project=${encodeURIComponent(project)}`)}`,
+  ].filter((r) => r !== null);
+  return truncate(rows.join('\n'), TELEGRAM_TEXT_LIMIT);
+}
+
 // ============================================================================
 // Transport
 // ============================================================================
@@ -424,20 +565,23 @@ function scrub(message, cfg) {
   return s;
 }
 
-async function telegramSend(cfg, text, { fetchImpl, sleep }, attempt = 0) {
+async function telegramSend(cfg, text, { fetchImpl, sleep, replyMarkup }, attempt = 0) {
   const url = `https://api.telegram.org/bot${cfg.botToken}/sendMessage`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
   try {
+    const payload = {
+      chat_id: cfg.chatId,
+      text,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    };
+    if (replyMarkup) payload.reply_markup = replyMarkup;
+
     const res = await fetchImpl(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: cfg.chatId,
-        text,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-      }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
 
@@ -448,11 +592,20 @@ async function telegramSend(cfg, text, { fetchImpl, sleep }, attempt = 0) {
         retryAfter = body?.parameters?.retry_after ?? 1;
       } catch {/* body not JSON — default */ }
       await sleep(Math.min(Number(retryAfter) || 1, MAX_RETRY_AFTER_S) * 1000);
-      return await telegramSend(cfg, text, { fetchImpl, sleep }, attempt + 1);
+      return await telegramSend(cfg, text, { fetchImpl, sleep, replyMarkup }, attempt + 1);
     }
 
     if (!res.ok) throw new Error(`telegram responded HTTP ${res.status}`);
-    return true;
+    let messageId = null;
+    if (typeof res.json === 'function') {
+      try {
+        const data = await res.json();
+        if (data?.result?.message_id !== undefined && data?.result?.message_id !== null) {
+          messageId = data.result.message_id;
+        }
+      } catch {/* optional body */}
+    }
+    return { ok: true, messageId };
   } finally {
     clearTimeout(timer);
   }
@@ -469,13 +622,20 @@ function createSender(cfg, { fetchImpl, sleep }) {
   let chain = Promise.resolve();
   let lastSentAt = 0;
 
-  return function enqueue(text) {
+  return function enqueue(text, meta = {}) {
     chain = chain
       .then(async () => {
         const wait = Math.max(0, cfg.minIntervalMs - (Date.now() - lastSentAt));
         if (wait > 0) await sleep(wait);
         lastSentAt = Date.now();
-        await telegramSend(cfg, text, { fetchImpl, sleep });
+        const result = await telegramSend(cfg, text, {
+          fetchImpl,
+          sleep,
+          replyMarkup: meta.replyMarkup || null,
+        });
+        if (result && result.messageId !== null && meta.project && meta.id) {
+          recordAlertMessage(result.messageId, meta.project, meta.id);
+        }
         // Positive delivery proof for operators grepping the deploy log. The
         // message body is NOT logged (it can carry task detail, and the URL
         // carries the secret) — only that a send succeeded.
@@ -495,11 +655,12 @@ function createSender(cfg, { fetchImpl, sleep }) {
 export function shouldNotify(event, cfg = notifierConfig()) {
   if (!cfg.enabled) return false;
   if (!event) return false;
-  // A reclaim is filtered by its reason; a stall/lease warning by its own name.
+  // A reclaim is filtered by its reason; warnings/breaker signals by their own name.
   let key;
   if (event.kind === 'reclaimed') key = event.reason;
   else if (event.kind === 'stall_warning') key = 'stall_warning';
   else if (event.kind === 'lease_warning') key = 'lease_warning';
+  else if (event.kind === 'circuit_breaker_tripped') key = 'circuit_breaker_tripped';
   else return false;
   if (cfg.events && cfg.events.size && !cfg.events.has(key)) return false;
   if (cfg.projects && cfg.projects.size && !cfg.projects.has(event.project)) return false;
@@ -541,10 +702,18 @@ export function startNotifier({
     try {
       if (!shouldNotify(event, cfg)) return;
       let text;
-      if (event.kind === 'stall_warning') text = formatStallWarningMessage(event, cfg, { now });
+      const task = event.task || {};
+      const project = task.project || event.project;
+      const isBlocked = event.kind === 'circuit_breaker_tripped' || task.status === 'BLOCKED';
+      if (event.kind === 'circuit_breaker_tripped') text = formatCircuitBreakerMessage(event, cfg, { now });
+      else if (event.kind === 'stall_warning') text = formatStallWarningMessage(event, cfg, { now });
       else if (event.kind === 'lease_warning') text = formatLeaseWarningMessage(event, cfg, { now });
       else text = formatReclaimMessage(event, cfg, { now });
-      enqueue(text);
+      enqueue(text, {
+        project,
+        id: task.id,
+        replyMarkup: isBlocked ? buildAlertReplyMarkup(task) : null,
+      });
     } catch (err) {
       console.error('[kanban notify] dispatch failed:', scrub(err && err.message, cfg));
     }

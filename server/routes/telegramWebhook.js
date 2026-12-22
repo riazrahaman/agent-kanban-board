@@ -48,6 +48,7 @@ export const DESTRUCTIVE_COMMANDS = new Set([
 
 const registeredCommandHandlers = new Map();
 const registeredCallbackHandlers = new Map();
+let registeredMessageHandler = null;
 
 /**
  * Parse a comma-separated list of numeric Telegram user IDs into a Set of
@@ -119,10 +120,23 @@ export function registerCallbackHandler(prefix, fn) {
   };
 }
 
+/**
+ * Register a module-level handler for non-command text messages (used for
+ * reply-to-alert commenting). Return a cleanup function.
+ */
+export function registerMessageHandler(fn) {
+  if (typeof fn !== 'function') throw new Error('message handler must be a function');
+  registeredMessageHandler = fn;
+  return () => {
+    if (registeredMessageHandler === fn) registeredMessageHandler = null;
+  };
+}
+
 /** Test helper: remove all module-level registered handlers. */
 export function resetCommandHandlers() {
   registeredCommandHandlers.clear();
   registeredCallbackHandlers.clear();
+  registeredMessageHandler = null;
 }
 
 function scrubAll(text, cfg) {
@@ -309,6 +323,8 @@ export function createTelegramWebhookRouter(deps = {}) {
             answerCallback: trackedAnswer,
             editMessage,
             store,
+            emitAudit,
+            now,
             htmlEscape,
           });
         }
@@ -326,6 +342,32 @@ export function createTelegramWebhookRouter(deps = {}) {
     const rawText = typeof update.message.text === 'string' ? update.message.text : '';
     const parsed = parseCommand(rawText);
     if (!parsed) {
+      const msgHandler = deps.messageHandler || registeredMessageHandler;
+      if (typeof msgHandler === 'function' && update.message.reply_to_message) {
+        try {
+          const handled = await msgHandler({
+            rawText,
+            message: update.message,
+            replyToMessage: update.message.reply_to_message,
+            update,
+            chatId,
+            userId,
+            actor,
+            config: cfg,
+            send,
+            answerCallback,
+            editMessage,
+            store,
+            emitAudit,
+            now,
+            htmlEscape,
+          });
+          if (handled) return res.status(200).json({ ok: true, handled: true });
+        } catch (err) {
+          const msg = scrubAll(err && err.message ? err.message : 'message handler error', cfg);
+          warn(`[kanban telegram-webhook] message handler error: ${msg}`);
+        }
+      }
       return res.status(200).json({ ok: true, ignored: true });
     }
 
@@ -382,6 +424,9 @@ export function createTelegramWebhookRouter(deps = {}) {
           answerCallback,
           editMessage,
           store,
+          emitAudit,
+          now,
+          ...(deps.runBackupNow ? { runBackupNow: deps.runBackupNow } : {}),
           htmlEscape,
         });
       } else if (command === 'ping') {

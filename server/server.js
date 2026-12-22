@@ -29,12 +29,20 @@ import { createBugReportsRouter } from './routes/bugReports.js';
 import { createAskRouter } from './routes/ask.js';
 import { createTelegramWebhookRouter } from './routes/telegramWebhook.js';
 import { registerQueryCommands } from './routes/telegramCommands.js';
+import { registerAskCommand } from './routes/telegramAsk.js';
+import { startDigestTimer, stopDigestTimer } from './telegramDigest.js';
+import { registerActionCommands } from './routes/telegramActions.js';
 import { formatLine, log as emitLog, logError, logWarn } from './logger.js';
 import { MASTER_PASSWORD_MIN_LENGTH, masterPasswordConfigured, masterUnlockKey, redactTaskDetails, unlockSecretFallbackReason, unlockSecretPersisted } from './masterUnlock.js';
 
 // Register read-only Telegram query commands (/status, /blocked, /stalled,
-// /card, /logs, /metrics, /health) at module load.
+// /card, /logs, /metrics, /health) and /ask at module load.
 registerQueryCommands();
+registerAskCommand();
+// Register safe Telegram action commands (/unblock, /block, /comment, /assign,
+// /priority, /backup), inline-button callbacks (unblock, logs), and
+// reply-to-alert commenting.
+registerActionCommands();
 
 // ---------------------------------------------------------------------------
 // SEC-05 (v2.6.0) — cap concurrent SSE streams.
@@ -856,6 +864,11 @@ export async function startServer(
       // only here (never in createApp) so tests make no network call.
       startTelegramBackup();
       server.on('close', () => stopTelegramBackup());
+      // Optional daily Telegram digest push. Off unless
+      // KANBAN_TELEGRAM_DIGEST_INTERVAL_MS > 0 + bot token + chat id are set;
+      // started only here (never in createApp) so tests stay inert.
+      startDigestTimer();
+      server.on('close', () => stopDigestTimer());
       // §2.10 (v3.9.5): deploy-drift monitor. Compares the running version with
       // the newest GitHub release so a SKIPPED deploy (red CI -> Railway skips
       // rather than fails) becomes visible in /api/health and, on a transition,

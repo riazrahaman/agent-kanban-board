@@ -74,6 +74,7 @@ const DESCRIPTIONS = {
   'KANBAN_WEBHOOK_DEAD_LETTER_MAX': 'Per-URL in-memory dead-letter ring size (default 50)',
   'KANBAN_STORAGE_JOURNAL': 'Append-only JSON journal; on by default, set "0" or "false" to opt out',
   'KANBAN_TELEGRAM_BACKUP_ENABLED': 'Set truthy to send a full .tar.gz backup to the Telegram chat once a day (needs the bot token + chat id)',
+  'KANBAN_TELEGRAM_DIGEST_INTERVAL_MS': 'Optional periodic Telegram daily digest interval in ms (default 0 = disabled; invalid/negative treated as 0; needs bot token + chat id)',
   'KANBAN_TELEGRAM_BACKUP_HOUR': 'Hour of day (0-23) the daily Telegram backup is sent (default 3)',
   'KANBAN_TELEGRAM_BACKUP_TZ': 'IANA time zone for the backup hour (default Asia/Dubai = Abu Dhabi, UTC+4)',
   'KANBAN_TELEGRAM_BOT_TOKEN': '(secret) Telegram bot token for reclaim alerts, the daily backup and Report-a-bug messages (the one board bot)',
