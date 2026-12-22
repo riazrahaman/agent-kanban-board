@@ -6,7 +6,7 @@ UI header is read live from `server/package.json` via `GET /api/health`, so a
 version bump here is what the running board reports.
 
 Release boundaries are also tagged in git (`v0.1.0`, `v1.0.0`, `v2.0.0`,
-`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`, `v3.24.0`, `v3.25.0`, `v3.25.1`, `v3.26.0`, `v3.27.0`, `v3.28.0`, `v3.29.0`, `v3.29.1`, `v3.29.2`, `v3.29.3`) — see `git tag -n`.
+`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`, `v3.24.0`, `v3.25.0`, `v3.25.1`, `v3.26.0`, `v3.27.0`, `v3.28.0`, `v3.29.0`, `v3.29.1`, `v3.29.2`, `v3.29.3`, `v3.29.4`) — see `git tag -n`.
 
 **Versioning policy.** Every user-visible change bumps `server/package.json`
 (the UI reads it live), with the same number mirrored into the root
@@ -15,6 +15,33 @@ compatible fixes and polish bump the **patch** version; breaking changes bump
 the **major** version. Each release gets a `## [x.y.z] — YYYY-MM-DD` section
 here **and** an annotated git tag. Do not let work accumulate under
 `## [Unreleased]` across a shipped change.
+
+## [3.29.4] - 2026-12-22
+
+Documentation only: every document was audited and brought in line with the shipped code. No behaviour change.
+
+### Fixed
+
+- **Examples that failed as written.** Write calls in the presenter runbook (section 8 demo), the presentation page, the deck's claim slide, `ONBOARDING.md` and the operator manual were missing `X-Agent-Id`. With a credential that binds no `agent_id`, a claim or log without it gets `400 agent_id is required`. The header is added. The token check in `skills/kanban/README.md` was missing `X-Agent-Role` and got `403` with an unbound token; that is added too.
+- **`DESIGN.md`** rewritten to match the shipped UI: colour tokens, typography, status and priority encoding, component recipes, and which test enforces which ban.
+- **`docs/HANDOVER.md`, `docs/SYSTEM_DESIGN_AND_ARCHITECTURE.md`, `docs/FILE_BY_FILE_EXPLANATION.md`** updated to the current modules and releases. The system design has a new section 5.3 on leases, stall deadlines, warnings and declared waits.
+- **`docs/USER_AND_OPERATOR_MANUAL.md`** now covers holding a lease, declared waits and `agent-watch`.
+- **`skills/kanban/`** (`SKILL.md` and `README.md`), `README.md`, `AGENTS.md` and `ONBOARDING.md` corrected; ADR-001, ADR-004 and ADR-006 carry dated notes where the code differs from the text.
+- **`docs/CONFIGURATION.md`** (generated): only the exact value `false` turns `KANBAN_GIT_COMMIT` off. `KANBAN_AUDIT_LOG` and `KANBAN_ROLE_CROSSING_AUDIT` are off only when unset, empty, `0` or `false`, so `off` turns them on. The same exact values are now given for `KANBAN_AUTH_LOG` and `KANBAN_HOLDER_WRITE_RENEWS_ALL`.
+- Test counts in the README, the handover, the file guide, the presentation page and the deck set to the real numbers.
+
+### Documentation
+
+- `docs/RESTORE.md`: the restore drill was run again on 2026-12-22 and recorded. Known limit: `scripts/restore-backup.mjs` refuses a snapshot with neither the default project's `tasks.json` nor a non-empty `tasks/` directory, such as one that holds only the default project's journal; the manual copy is documented. An in-place restore must move the live files aside first, because a newer `<project>.json` makes the server ignore the restored journal; the procedure now says so. Both are tracked on board card `restore-journal-only-snapshot`.
+
+### Removed
+
+- Redundant files: `DESIGN_SYSTEM.md`, `docs/with-images/`, `docs/skillport/SKILLPORT_DOCS.md`, `docs/figures/tunnel-fix/`, `docs/images/` and `scripts/generate-diagram-images.js`. The diagrams stay as mermaid blocks in the documents.
+- The expired picomatch entry (GHSA-fc5q-39xc-vjpf) in `scripts/audit-allowlist.json`. The audit gate passes without it.
+
+### Tests
+
+- `kanban.version.test.js` no longer pins the removed `docs/with-images/` copies. Test counts unchanged: 1542 server, 476 client.
 
 ## [3.29.3] - 2026-12-20
 

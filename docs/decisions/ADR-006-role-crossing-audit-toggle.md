@@ -20,6 +20,9 @@ is *rare by construction* — it needs a header that conflicts with the bound
 role. `role_crossing` is not: a deployment whose agents hold several role-bound
 credentials on purpose will emit an event on each such mutation.
 
+> **Correction (2026-12-22):** "ships always-on" above describes the plan before
+> this decision. The signal ships **off by default**, as decided below.
+
 ## Decision
 
 **The signal ships OFF by default, behind a per-deployment kill switch.** The
@@ -29,6 +32,11 @@ switch uses the same flag shape as `KANBAN_AUDIT_LOG` (`server/auditLog.js:23`
 ```
 KANBAN_ROLE_CROSSING_AUDIT=off
 ```
+
+> **Correction (2026-12-22):** the code turns the signal off only when the
+> variable is unset, empty, `0` or `false`. The value `off` turns it **on**
+> (`roleCrossingAuditEnabled` in `server/utils/roleCrossing.js`; `KANBAN_AUDIT_LOG`
+> behaves the same way).
 
 A deployment opts in by setting the flag to anything truthy. The default is
 therefore the *quieter* behaviour: a deployment whose agents legitimately hold

@@ -413,7 +413,7 @@ html { scroll-behavior: smooth; }
     <div class="brand">
       <b>Agent Kanban Board</b>
       <span class="crumb">Presenter walkthrough</span>
-      <span class="ver">v3.29.3</span>
+      <span class="ver">v3.29.4</span>
     </div>
     <nav class="topnav" id="nav" aria-label="Sections">
       <a href="#idea">Idea</a>
@@ -438,7 +438,7 @@ html { scroll-behavior: smooth; }
       <div class="stat"><div class="n">12</div><div class="l">projects on one board</div></div>
       <div class="stat"><div class="n">477</div><div class="l">cards, 464 finished</div></div>
       <div class="stat"><div class="n">159</div><div class="l">stalls that cleared themselves</div></div>
-      <div class="stat"><div class="n">910</div><div class="l">tests, on Node 20 and 22</div></div>
+      <div class="stat"><div class="n">2018</div><div class="l">tests, on Node 20 and 22</div></div>
     </div>
 
     <div class="grid g3">
@@ -481,7 +481,7 @@ html { scroll-behavior: smooth; }
       <div class="card lead-accent">
         <div class="tag">Claim first</div>
         <h3>Only a READY card can be claimed</h3>
-        <p>The claim sets an owner <strong>and</strong> starts a lease, ten minutes by default. Every log line and heartbeat re-arms it, so an agent that is working never loses its card.</p>
+        <p>The claim sets an owner <strong>and</strong> starts a lease, ten minutes by default. Every log line and heartbeat from the holder re-arms it, so an agent that is working never loses its card.</p>
         <p>A status-only PATCH is not a claim. It leaves the card active with no owner, and the reaper resets it.</p>
       </div>
       <div class="card lead-warn">
@@ -619,7 +619,7 @@ cp -r skills/kanban ~/.config/opencode/skills/kanban <span class="c"># every pro
       <p class="body">For several projects on one board, give each its own credential. A credential then sees and touches exactly one project — project lists, task feeds and health metadata all narrow to it, and an anonymous caller gets an empty list. Each credential may also <strong>bind one agent role</strong> — planner, builder, reviewer, tester, releaser — and the board then serves that role from the credential itself, ignoring a conflicting <code>X-Agent-Role</code> header (and auditing the mismatch).</p>
       <div class="code">
         <div class="code-head"><span>Per-project isolation</span><button class="copy" type="button">Copy</button></div>
-<pre>export KANBAN_PROJECT_TOKENS='{"demo":{"credentials":[{"token":"tok-build","role":"builder"},{"token":"tok-review","role":"reviewer"}]},"payments":"tok-pay"}'
+<pre>export KANBAN_PROJECT_TOKENS='{"demo":{"credentials":[{"token":"tok-plan","role":"planner"},{"token":"tok-build","role":"builder"},{"token":"tok-review","role":"reviewer"},{"token":"tok-test","role":"tester"},{"token":"tok-release","role":"releaser"}]},"payments":"tok-pay"}'
 
 <span class="c"># proves it: the wrong project with the right token</span>
 curl -s -X PATCH "localhost:4000/api/tasks/demo-01?project=payments" \
@@ -648,7 +648,7 @@ export KANBAN_TELEGRAM_CHAT_ID="-1001234567890"   <span class="c"># negative for
       <div class="grid g3">
         <div class="card lead-accent">
           <h3>Make one fire on stage</h3>
-          <p>Claim a card with <code>lease_ms: 60000</code>, then say nothing. About a minute later the reaper takes it back, live, in front of them.</p>
+          <p>Claim a card with <code>lease_ms: 60000</code>, then say nothing. 60 to 90 seconds later the reaper takes it back, live, in front of them. A “Lease expiring” message may arrive first, sent once 80% of the lease has passed.</p>
         </div>
         <div class="card">
           <h3>It cannot flood you</h3>
@@ -707,33 +707,32 @@ curl -s -H "x-ask-pass: $KANBAN_ASK_PASSWORD" localhost:4000/api/ask/config
     </div>
     <p class="lede">Nine calls. Three of them are supposed to fail, and those three are the demo.</p>
     <div class="steps">
-      <div class="step"><div class="no">1</div><div class="what"><code>POST /api/tasks</code><p>runner creates it &mdash; <code>round</code> is required</p></div><div class="out ok">BACKLOG</div></div>
+      <div class="step"><div class="no">1</div><div class="what"><code>POST /api/tasks</code><p>planner creates it &mdash; <code>round</code> is required</p></div><div class="out ok">BACKLOG</div></div>
       <div class="step"><div class="no">2</div><div class="what"><code>PATCH status: READY</code><p>planner makes it claimable</p></div><div class="out ok">READY</div></div>
       <div class="step"><div class="no">3</div><div class="what"><code>POST /claim</code><p>builder-1 takes it, owner and lease set</p></div><div class="out ok">IN_PROGRESS</div></div>
       <div class="step is-fail"><div class="no">4</div><div class="what"><code>POST /claim</code> again, as builder-2<p>the same card, a second agent</p></div><div class="out fail">409 contention</div></div>
       <div class="step"><div class="no">5</div><div class="what"><code>POST /logs</code><p>progress, and the lease re-arms</p></div><div class="out ok">renewed</div></div>
       <div class="step is-fail"><div class="no">6</div><div class="what"><code>PATCH expected_version: 1</code><p>a stale write</p></div><div class="out fail">409 mismatch</div></div>
       <div class="step"><div class="no">7</div><div class="what"><code>PATCH</code> &times;3, role by role<p>IN_REVIEW (builder) &rarr; VALIDATION (reviewer) &rarr; READY_TO_SHIP (tester)</p></div><div class="out ok">READY_TO_SHIP</div></div>
-      <div class="step is-fail"><div class="no">8</div><div class="what"><code>PATCH status: DONE</code> as tester<p>the wrong role tries to close it</p></div><div class="out fail">403 forbidden</div></div>
+      <div class="step is-fail"><div class="no">8</div><div class="what"><code>PATCH status: DONE</code> as builder<p>the wrong role tries to close it</p></div><div class="out fail">403 forbidden</div></div>
       <div class="step"><div class="no">9</div><div class="what"><code>PATCH status: DONE</code> as releaser<p>the only role that closes a card</p></div><div class="out ok">DONE</div></div>
     </div>
-    <p class="body">Every call carries the version the previous response returned. The 403 only works from <code>READY_TO_SHIP</code>: the server checks the edge before the role, so asking a tester to close a card still in <code>IN_PROGRESS</code> returns <code>409 Invalid state transition</code> instead &mdash; the wrong failure for the point you are making.</p>
+    <p class="body">Every call carries the version the previous response returned. The 403 only works from <code>READY_TO_SHIP</code>: the server checks the edge before the role, so asking a builder to close a card still in <code>IN_PROGRESS</code> returns <code>409 Invalid state transition</code> instead &mdash; the wrong failure for the point you are making. Claims and logs also need an <code>X-Agent-Id</code> header: these credentials bind a role, not an identity, and an <code>agent_id</code> in the body alone is refused with <code>400</code>.</p>
     <div class="code">
       <div class="code-head"><span>The three that matter</span><button class="copy" type="button">Copy</button></div>
 <pre>T_BUILD="X-API-Token: tok-build"   <span class="c"># credential-bound: role builder</span>
-T_TEST="X-API-Token: tok-test"     <span class="c"># credential-bound: role tester</span>
 B="localhost:4000/api/tasks"
 
 <span class="c"># 4 — a second builder claims the same card -&gt; 409 contention</span>
-curl -X POST "$B/demo-01/claim?project=demo" -H "$T_BUILD" -H "X-Agent-Role: builder" \
+curl -X POST "$B/demo-01/claim?project=demo" -H "$T_BUILD" -H "X-Agent-Id: builder-2" \
   -H "Content-Type: application/json" -d '{"agent_id":"builder-2"}'
 
 <span class="c"># 6 — a stale write -&gt; 409 version mismatch</span>
-curl -X PATCH "$B/demo-01?project=demo" -H "$T_BUILD" -H "X-Agent-Role: builder" \
+curl -X PATCH "$B/demo-01?project=demo" -H "$T_BUILD" -H "X-Agent-Id: builder-1" \
   -H "Content-Type: application/json" -d '{"status":"IN_REVIEW","expected_version":1}'
 
 <span class="c"># 8 — the wrong role tries to close it -&gt; 403 (only from READY_TO_SHIP)</span>
-curl -X PATCH "$B/demo-01?project=demo" -H "$T_TEST" -H "X-Agent-Role: tester" \
+curl -X PATCH "$B/demo-01?project=demo" -H "$T_BUILD" -H "X-Agent-Id: builder-1" \
   -H "Content-Type: application/json" -d '{"status":"DONE","expected_version":7}'</pre>
     </div>
     <p class="body">Short on time? Seed the card beforehand and run only these three.</p>
@@ -757,6 +756,7 @@ curl -X PATCH "$B/demo-01?project=demo" -H "$T_TEST" -H "X-Agent-Role: tester" \
         <tr><td>Ask refuses a question</td><td>Rate cap &mdash; 3 per IP per hour, 50 per day by default; a question the model was sent counts even if it then failed or timed out</td><td>Raise <code>KANBAN_ASK_PER_IP_PER_HOUR</code>; on the hosted board, wait</td></tr>
         <tr><td>429 on requests with a wrong token</td><td>Failed-auth throttling, on by default since v3.13.0 (60 failures per address per window)</td><td>Fix the token; valid credentials are still served. Locally, <code>KANBAN_AUTH_RATE_LIMIT_PER_MIN=0</code> turns it off</td></tr>
         <tr><td><code>400 round must be a positive integer</code></td><td><code>POST /tasks</code> without <code>round</code></td><td>Add <code>"round": 1</code> &mdash; it is required on create</td></tr>
+        <tr><td><code>400 agent_id is required</code> on a claim or log</td><td>No <code>X-Agent-Id</code> header; an <code>agent_id</code> in the body alone is not accepted from a worker credential</td><td>Add <code>-H "X-Agent-Id: builder-1"</code></td></tr>
         <tr><td><code>400 Invalid X-Agent-Harness header</code></td><td>v3.22.0: the harness name is not on the allowlist (<code>claude</code>, <code>codex</code>, <code>agy</code>, <code>hermes</code>, <code>devin</code>, <code>pi</code>, <code>opencode</code> by default; Antigravity is <code>agy</code>), or (v3.22.1) the header was repeated with differing names. Nothing was written, and it is not a failed-auth strike</td><td>Send one of the values the error lists, or drop the header; <code>KANBAN_AGENT_HARNESSES</code> replaces the list</td></tr>
         <tr><td><code>409 Invalid state transition</code> where you expected <code>403</code></td><td>The edge is illegal, so the role gate never ran</td><td>Reach a state where that edge is legal first</td></tr>
         <tr><td>Board empty in the browser</td><td>Wrong <code>?project=</code>, or a token that cannot see it</td><td>Check <code>GET /api/projects</code> with that token</td></tr>
@@ -777,14 +777,14 @@ curl -X PATCH "$B/demo-01?project=demo" -H "$T_TEST" -H "X-Agent-Role: tester" \
       <div class="doc"><code>docs/CONFIGURATION.md</code><span>Every environment variable, generated and drift-tested</span></div>
       <div class="doc"><code>skills/kanban/SKILL.md</code><span>The orchestrator protocol itself</span></div>
       <div class="doc"><code>docs/FILE_BY_FILE_EXPLANATION.md</code><span>Per-file technical reference</span></div>
-      <div class="doc"><code>docs/decisions/</code><span>ADR-001 to ADR-004, the decisions and their reasons</span></div>
+      <div class="doc"><code>docs/decisions/</code><span>ADR-001 to ADR-006, the decisions and their reasons</span></div>
       <div class="doc"><code>docs/RESTORE.md</code><span>Recovering board data from a snapshot</span></div>
     </div>
   </section>
 
   <footer>
     <p class="mono">agent-kanban.riazrahaman.com &nbsp;·&nbsp; github.com/riazrahaman/agent-kanban-board &nbsp;·&nbsp; MIT</p>
-    <p style="margin-block:8px 0">Agent Kanban Board v3.29.3. This page is kept in the repository at <code>docs/presentation/index.html</code> and is version-pinned by the test suite, so a release that leaves it behind fails CI. Built, reviewed and released by agents coordinating through the board itself.</p>
+    <p style="margin-block:8px 0">Agent Kanban Board v3.29.4. This page is kept in the repository at <code>docs/presentation/index.html</code> and is version-pinned by the test suite, so a release that leaves it behind fails CI. Built, reviewed and released by agents coordinating through the board itself.</p>
   </footer>
 </div>
 

@@ -29,6 +29,10 @@ No, `PLANNING` is optional. Direct transition from `READY → IN_PROGRESS` is fu
 - It carries **no lease** and is **not claim-gated**.
 - Only a `releaser`, `admin`, `system`, or `human` role may transition a task from `READY_TO_SHIP → DONE` (or return it to `IN_PROGRESS`).
 
+> **Note (2026-12-22):** since v3.21.0 lease custody follows the stage, so the
+> tester who moves a card to `READY_TO_SHIP` inherits its owner and lease
+> (`STAGE_OWNER_ROLE` in `server/store.js`). The reaper still skips this state.
+
 ### 5. Versioning and Backwards Compatibility
 - Version bump: **Major version 3.0.0** due to the breaking change in canonical state vocabulary.
 - Backwards compatibility aliases: The server's `normalizeStatus` accepts legacy names on input:

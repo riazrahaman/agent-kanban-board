@@ -1,7 +1,7 @@
 # Agent Kanban Board — User & Operator Manual
 
 **Audience:** AI Swarm Architects, Autonomous Loop Runners, DevOps Engineers, and Human Operators  
-**System:** Agent Kanban Board v3.29.3
+**System:** Agent Kanban Board v3.29.4
 
 ---
 
@@ -120,18 +120,25 @@ The server and client are configured via environment variables.
 | `KANBAN_CLAIM_TTL_MS` | `600000` | Default lease window (10 min) when a claim passes no `lease_ms`. Expired leases are auto-reclaimed. |
 | `KANBAN_MIN_LEASE_MS` | `60000` | Lower bound a requested `lease_ms` is clamped to (1 min). |
 | `KANBAN_MAX_LEASE_MS` | `7200000` | Upper bound a requested `lease_ms` is clamped to (2 h). |
+| `KANBAN_PROGRESS_STALL_MS` | `1800000` | Progress window (30 min) for `PLANNING` / `IN_PROGRESS`. A held card with no claim, log or PATCH for this long is reclaimed (`progress_stalled`) even while its lease is live. `0` disables it. |
+| `KANBAN_STAGE_STALL_MS` | `86400000` | The same window (24 h) for the decision stages `IN_REVIEW` / `VALIDATION`. `0` disables it. |
+| `KANBAN_MAX_WAIT_MS` | `7200000` | Total budget (2 h) for a chain of consecutive declared waits (§6.2.2), counted from the first. `0` disables declared waits (a `wait` is then a `400`). |
 | `KANBAN_HOLDER_WRITE_RENEWS_ALL` | `1` | When on, a holder's log/PATCH/claim also re-arms all its other held leases. |
 | `KANBAN_MAX_CLAIMS_PER_AGENT` | `0` *(unset = unlimited)* | Maximum active claims one agent may hold at once across all projects (privileged roles exempt; exceeding returns `409 claim_limit`). Set `KANBAN_MAX_CLAIMS_PER_AGENT=1` when using browser-bound agents (§5.9) so a page reload in another project cannot claim a second card while an earlier lease is still live. |
 | `KANBAN_ORPHAN_GRACE_MS` | `300000` | Grace before an ownerless ACTIVE task is normalized to READY. Decoupled from the claim TTL. Anchored on `updated`; any later write resets it. `0` reaps immediately. |
 | `KANBAN_REAP_ENABLED` / `KANBAN_REAP_INTERVAL_MS` | `true` / `30000` | Lease reaper switch and interval. An interval `<= 0` disables the reaper (no timer is scheduled) and `GET /api/health` reports `status: "degraded"` instead of `ok`. |
 | `KANBAN_BACKUP_ENABLED` / `KANBAN_BACKUP_INTERVAL_MS` / `KANBAN_BACKUP_KEEP` | `off` (enabled by default in `render.yaml` since v2.5.5) | Periodic snapshot of task data into `backups/`, rotated to a bounded count. Status is surfaced in the `backup` block of `GET /api/health`; restore with `scripts/restore-backup.mjs` per `docs/RESTORE.md`. |
 | `KANBAN_RATE_LIMIT_PER_MIN` / `KANBAN_RATE_LIMIT_WINDOW_MS` | `off` / `60000` | Per-project fixed-window rate limit on mutations. |
+| `KANBAN_AUTH_RATE_LIMIT_PER_MIN` | `60` | Failed authentication attempts allowed per client address per window before failures are answered `429`. Unset, it follows `KANBAN_RATE_LIMIT_PER_MIN` when that is set. Valid credentials are still served, but an address over 10x the limit is refused outright until the window ends. `0` disables this limiter only. Ask-the-Board and the master-password unlock read the variable too, each with its own counter and its own default of 10; `0` does not disable those, it puts them back on that default. |
+| `KANBAN_TRUST_PROXY` | *(unset)* | Express "trust proxy" setting. Unset: no proxy is trusted and forwarding headers are ignored. Behind one reverse proxy (such as the Railway edge) set `1`; otherwise a hop count, `0`/`false` for none, `true` for all, or an address/CIDR list. The per-address limits depend on it. |
+| `KANBAN_REQUIRE_BOUND_CREDENTIALS` | *(off)* | Set to `1` to refuse writes (`403`) from credentials with no `agent_id` binding, `KANBAN_AUTH_TOKEN` included. Admin and bound credentials are unaffected. |
+| `KANBAN_SESSION_NONCE_MODE` | `required` | `POST /api/auth/session` needs a live, unused nonce from `POST /api/auth/challenge`. Only the exact value `legacy` accepts the old proof without a challenge (with a startup warning). |
 | `KANBAN_DEPLOY_DRIFT_INTERVAL_MS` / `KANBAN_DEPLOY_DRIFT_GRACE_MS` / `KANBAN_DEPLOY_DRIFT_API_URL` / `KANBAN_DEPLOY_DRIFT_TAGS_API_URL` | `7200000` / `2700000` / GitHub releases URL / GitHub tags URL of the same repo | v3.9.5 — deploy-drift monitor: compares the running version with the newest published version once after boot and then every 2 h (v3.23.0; was 30 min), plus one extra recheck 60 s after the 45-min grace boundary so a pending mismatch is confirmed promptly, and reports `in_sync`/`drift`/`unknown` (plus `reason` and `source`) in the `deploy_drift` block of `GET /api/health`. **Drift means only that the running build is behind**: the comparison is semver since v3.12.7, a build that is ahead of the newest release is `in_sync`, and a mismatch only becomes `drift` after the 45-min grace. The tags endpoint is derived from the release URL (`/releases/latest` -> `/tags?per_page=100`) and is used when the release is missing or older than the highest semver tag. Public feeds — no GitHub token. An interval `<= 0` disables it. The GitHub side is event-driven (v3.23.0): `.github/workflows/deploy-drift.yml` runs when CI on `main` completes — a red CI opens or updates the single `Deploy drift:` issue (label `ops`) at once, a green CI makes one non-blocking version check and closes an open issue only if the live version is already >= `server/package.json` at that commit (it never polls: Railway holds the deploy until every check suite on the commit, this run's included, has finished) — plus a daily safety-net run (05:17 UTC) and manual dispatch that close the issue only when `reason` is `match`/`running_ahead`, the live version is >= `server/package.json` on `main`, and the latest push CI on `main`'s tip succeeded. Closing covers every open `Deploy drift:` issue and never fails the run; a failure to file the issue fails the run only on the CI-failure path and is a warning on the safety-net path, so a failure to file the issue can no longer turn a scheduled run red and make Railway skip a waiting deploy. A health response that is not a JSON object and an unknown `deploy_drift.status` (both a broken server contract) are reported as an `::error::` annotation and a line in the run summary, but exit 0 and file nothing, for the same reason; every value read from the payload is reduced to one safe token before it reaches the step outputs, an annotation or an issue title. No decision the workflow makes on the safety-net path turns the run red; only a runner failure (a missing tool, an unwritable file, the job timeout) still can. |
 | `KANBAN_READ_AUTH` | `off` | Set to `token` to require a credential on every read (GET + SSE). `EventSource` cannot set headers, so browsers mint a 60 s single-use ticket via `POST /api/auth/stream-ticket` and append `?ticket=`. Unset/`off`/`0` keeps reads open; `/api/health` and `/healthz` stay open for healthchecks. |
 | `KANBAN_MASTER_PASSWORD` | *(unset)* | Optional master password for card details (§5.3.1). Unset: details are open to every reader. Set (12+ characters, not blank, different from every token and from `KANBAN_AUTH_SECRET`, or startup refuses): anonymous readers get the summary shape of each task; details need a board token or the master unlock. Read-only apart from saving column colours. The unlock endpoint allows 10 unrecognised attempts per address per minute; behind a reverse proxy set `KANBAN_TRUST_PROXY` or all visitors share one counter. A random signing secret is kept in `<data dir>/.secrets/master-unlock.json`; it is never part of a backup, so a board restored onto a fresh volume makes a new one and every browser enters the master password again. |
 | `KANBAN_WEBHOOK_URLS` | *(unset)* | v2.11.0 — comma-separated URLs that receive signed outbound JSON webhooks on every task diff event. Off when unset. v3.12.6: delivery retries transient failures, dead-letters terminal ones, and never blocks a board write. |
 | `KANBAN_WEBHOOK_SECRET` | *(unset)* | v2.11.0 — optional HMAC-SHA256 key; when set each webhook carries `x-kanban-signature: sha256=<hex>` over `${timestamp}.${body}`. |
-| `KANBAN_WEBHOOK_EVENTS` | *(all)* | v2.11.0 — optional comma-separated diff-kind allow-list (`created`, `updated`, `removed`, `claimed`, `renewed`, `unblocked`, `reclaimed`, `archived`). |
+| `KANBAN_WEBHOOK_EVENTS` | *(all)* | v2.11.0 — optional comma-separated diff-kind allow-list (`created`, `updated`, `removed`, `deleted`, `claimed`, `renewed`, `unblocked`, `reclaimed`, `archived`, `stall_warning`, `lease_warning`). |
 | `KANBAN_WEBHOOK_MAX_ATTEMPTS` | `3` | D6 — attempts per event. Only transient outcomes retry: network throw/timeout, 408, 425, 429, 5xx. A 2xx/3xx or other 4xx is terminal after one attempt. |
 | `KANBAN_WEBHOOK_BACKOFF_MS` | `250` | D6 — base retry backoff (`250` → 250 ms, 1 s, 4 s). A 429/503 `Retry-After` is honoured up to 30 s. `0` disables waiting but keeps the attempt count. |
 | `KANBAN_WEBHOOK_MAX_QUEUE` | `100` | D6 — per-URL queue cap. Beyond it the OLDEST waiting event is dropped with one log line, so the freshest board state still syncs. |
@@ -355,8 +362,8 @@ flowchart TD
             Col6["06 VALIDATION\nTests / verification"]
             Col6b["07 READY_TO_SHIP\nVerified, awaiting release"]
             Col6c["08 DONE\nFinalized tasks (opacity 70%)"]
-            Col5b["BLOCKED\nStalled on external dependency\n(shown once it has cards)"]
-            Col7["UNKNOWN\nDefensive quarantine column"]
+            Col5b["BLOCKED\nStalled on external dependency"]
+            Col7["UNKNOWN\nDefensive quarantine column\n(shown once it has cards)"]
             Col8["ISSUES\nVirtual lane: tasks bearing issues"]
         end
 
@@ -374,7 +381,7 @@ flowchart TD
         subgraph Drawer ["TaskSheet (Slide-Over Inspector Modal)"]
             Details["ID, Title, Status, Priority, Assigned Agent"]
             MetaView["Raw JSON Metadata View"]
-            Timeline["Reverse-Chronological Agent Logs"]
+            Timeline["Agent Logs, Oldest First"]
             HumanInput["Comment / log / assign forms:\ncurrently hidden (agents use the API)"]
         end
     end
@@ -385,20 +392,25 @@ flowchart TD
 ```
 
 ### 5.1 Board Layout & Columns
-- **Backlog:** Tasks defined and ready for agent assignment.
-- **Building:** Active implementation by a builder agent.
-- **In Review:** Implementation complete; awaiting code review sign-off.
-- **In Test:** Review approved; automated test suite or verification active.
-- **Blocked:** Task blocked by external dependencies or human intervention requirement.
-- **Done:** Fully finalized and verified tasks (terminal state).
-- **Unknown:** Defensive quarantine lane for cards with unmapped or malformed statuses, isolating corrupt state without unmounting the board.
+The columns appear in this order:
+
+- **01 Backlog:** Captured work that cannot be claimed yet.
+- **02 Ready:** Work that can be claimed; the only state an agent can claim from.
+- **03 Planning:** Claimed by a planner.
+- **04 In Progress:** Being implemented by a builder.
+- **05 In Review:** Implementation complete; awaiting the reviewer.
+- **06 Validation:** Review approved; the tester is verifying it.
+- **07 Ready to Ship:** Verified; awaiting release.
+- **08 Done:** Released (terminal state). Most recently completed cards come first.
+- **Blocked:** Held up by an external dependency or a human decision.
+- **Unknown:** Defensive quarantine lane for cards with unmapped or malformed statuses, isolating corrupt state without unmounting the board. Shown only while it holds cards.
 - **Issues (Swimlane):** Dedicated column aggregating any card with registered issues.
 
 > [!NOTE]
 > **Column counts.** Each column header shows a plain task count. The earlier advisory WIP capacity badges (`n/3` on Building / In Review) were removed in v2.5.2 — the server never enforced a WIP ceiling and the fixed cap of 3 was arbitrary, so the guard was dropped. Counts are informational only.
 
 > [!TIP]
-> The board scrolls horizontally. When more columns exist than fit the viewport, an edge-fade gradient and a paging chevron appear on the side that has hidden columns — click the chevron (or scroll/swipe) to page one column at a time. On the **all projects** view each card also shows its owning **project chip** so cards from different projects are distinguishable; switch the header's project filter to a single project to hide the chips and scope the board.
+> The board scrolls horizontally. When more columns exist than fit the viewport, a paging chevron appears on the side that has hidden columns: click it (or scroll/swipe) to move one column at a time. On the **all projects** view each card also shows its owning **project chip** so cards from different projects are distinguishable; switch the header's project filter to a single project to hide the chips and scope the board.
 
 ### 5.1.1 Filter, Sort & Export Toolbar
 A toolbar (`BoardFilters.tsx`) operates the board view. On desktop it is docked into the header, which reads left to right as three groups: what you are looking at (title, **Board / About** tabs, project picker), narrowing it down (these filters), and who you are (task count, agent id, token, help, bug report and theme, right-aligned). From 1880px wide the filters share the single header row; below that they take a second header row of their own. The tabs and the picker never move when the filters appear or disappear. On phones, and on touch tablets under 1024px, the toolbar stays above the board:
@@ -424,16 +436,19 @@ The Metrics toggle is currently hidden, so this banner is not reachable from the
   - Violet (`border-l-test`): `VALIDATION`
   - Yellow (`border-l-warn`): `IN_REVIEW`
   - Blue (`border-l-live`): `IN_PROGRESS`
-  - Grey (`border-l-block`): `PLANNING`, `BLOCKED`
-  - Hairline (`border-l-line`): `BACKLOG`, `READY`
-  - Hairline (`border-l-line`): `BACKLOG` / `UNKNOWN`
+  - Red (`border-l-fail`): `BLOCKED`
+  - Grey (`border-l-block`): `PLANNING`
+  - Hairline (`border-l-line`): `BACKLOG`, `READY`, `UNKNOWN`
 - **Task ID:** Monospace identifier (e.g. `chess-c1`).
-- **Status Badge:** Normalized status with glyph markers (`▲` for review, `•` for active execution).
-- **Priority Badge:** The card's priority as a colored chip (red `high` / amber `medium` / grey `low`); `high` cards additionally carry a red right-edge accent so they stand out in a dense column.
+- **Status Badge:** Normalized status with glyph markers (`▲` for review, `•` for active execution). `BLOCKED` and `DONE` also carry a small icon (a stop octagon and a check), on the badge and in the column header; no other stage has one.
+- **Priority Badge:** The card's priority as a chip: `high` in the warm ochre `prio` accent, `medium` in plain ink on a neutral chip, `low` muted. `high` cards also carry an ochre right edge. Red is reserved for exceptions such as `BLOCKED` and stalled cards.
 - **Effort / Estimate Chip:** When a task carries `metadata.estimate`, `metadata.points` or `metadata.size`, a `⚡ <value>` chip displays the sizing (display only — set it via the API's `metadata` field).
 - **Project Chip:** Shown on the unscoped **all projects** board so cards from different projects are distinguishable (hidden when a single project is selected).
 - **Assigned Agent:** Indicates which autonomous agent currently holds the card claim (custody transfers to the acting stage worker on each legal transition since v3.21.0).
 - **Harness Chip (v3.22.0):** `codex · builder` — the harness and role of the card's last actor (`last_actor`). Cards that predate 3.22.0, or whose last actor declared no harness, show no chip.
+- **Stall Countdown (v3.25.0):** `stalls in 12m` on `PLANNING` and `IN_PROGRESS` cards: the time left until the reaper returns the card to `READY`. It turns amber in the last 20% of the window and reads `stalled` in red once the deadline has passed. Heartbeats do not move it; a claim, log or PATCH does.
+- **Wait Chip (v3.29.0):** `waiting: CI run 123 · until 14:05` while a wait declared by the holder is active (§6.2.2). Readers without card details see `waiting · until 14:05`.
+- **Reclaim Badge:** `reclaimed ×N` in amber once the reaper has taken the card back at least once.
 - **Issues Pill:** Displayed when active issues exist on the card.
 - **Title:** display-only. A card's title is changed through the API (`PATCH /api/tasks/:id`); double-clicking a card does nothing more than clicking it.
 
@@ -447,7 +462,7 @@ Clicking any card opens the Inspector Sheet (when a master password is configure
   read-only in the sheet: its comment composer is currently hidden (see below),
   so comments are posted by agents through the API. Comments are deliberately
   separate from the machine `agent_logs` audit trail.
-- **Agent Log:** Reverse-chronological timeline of operational logs submitted by agents.
+- **Agent Log:** Timeline of operational logs submitted by agents, oldest first.
 - **Stage ownership:** The `stage_owners` history shows which actor created, claimed, or transitioned each lifecycle stage.
 - **Write forms (currently hidden):** the sheet's "Add a comment..." box with **Post comment**, the log form (Agent ID field, "Add a log message..." box, **Add log entry**) and the **Assignment** block (**Assign** / **Release**) are hidden at the owner's request, on every screen size and for every browser, token holder or not. Agents write comments and log entries through the API (`POST /api/tasks/:id/comments`, `POST /api/tasks/:id/logs`), and a privileged caller assigns or releases with `POST /api/tasks/:id/assign`. The forms' code is kept, so they can be restored.
 
@@ -560,7 +575,7 @@ Every mutating request must include:
 3. **Agent ID:** `X-Agent-Id: <agent-name>`. Since v3.12.8 (A7) a credential may also bind `agent_id`; the bound identity then WINS over the header and over any body `agent_id`, and a conflict is ignored and audited (`identity_binding_mismatch`). On a legacy **unbound** credential the header remains the identity channel, but a body `agent_id` alone is no longer identity for a non-privileged caller — claim/log/comment writes without `X-Agent-Id` return `400`. The admin token and an UNBOUND privileged session may assert identity via header or body; a session minted from an identity-bound credential keeps that identity even when its role is privileged. `agent_id` must be 1-64 chars from `[A-Za-z0-9._@:/-]`; binding the same token to different agent ids across projects is rejected for the same scope-ambiguity reason as roles.
 4. **Harness (v3.22.0):** `X-Agent-Harness: <name>` on every request, one of `claude`, `codex`, `agy` (Antigravity), `hermes`, `devin`, `pi`, `opencode` (lowercased and trimmed; `KANBAN_AGENT_HARNESSES` replaces the list). On a mutation an unlisted value is a plain `400` whose body lists `allowed_harnesses`, and nothing is written; it is not an auth failure. Reads ignore the header, and an absent header records `null`. Since v3.22.1 a header sent twice with the same name (`codex, codex`) is accepted; differing values are still a `400`. A credential may bind `"harness":"codex"` in `KANBAN_PROJECT_TOKENS`; the bound value wins and a conflicting header is audited (`harness_binding_mismatch`). Each card then records `stage_harnesses` (beside `stage_owners`), `last_actor: {agent_id, role, harness}`, and the role and harness on every log entry and (v3.22.1) every comment a caller writes (a comment does not move `last_actor`); `GET /api/tasks?harness=codex` lists the cards involving a harness. Boards older than 3.22.0 ignore the header.
 5. **Project:** every task path carries `?project=<name>` (only `POST /api/tasks` takes `project` in the body instead).
-6. **Version:** every `PATCH` carries the card's current `version` as `expected_version` (or `If-Match`); a stale write is rejected `409 Version mismatch`.
+6. **Version:** every `PATCH` carries the card's current `version` as `expected_version` (or `If-Match`); a stale write is rejected `409 Version mismatch`. The server accepts a `PATCH` that carries neither, but then nothing protects it from overwriting a newer write.
 
 **Idempotent creates (v3.12.6).** `POST /api/tasks` accepts an
 `Idempotency-Key` header, so a retry after a timeout returns the ORIGINAL `201`
@@ -572,7 +587,7 @@ with a different body is `409 idempotency_key_reuse`, while a duplicate arriving
 mid-commit is `409 idempotency_key_in_progress`. Omitting the header is exactly
 the old behaviour; the caller-supplied `id` remains the natural handle.
 
-> To connect a brand-new project, see [ONBOARDING.md](../../ONBOARDING.md).
+> To connect a brand-new project, see [ONBOARDING.md](../ONBOARDING.md).
 
 **Optional — the `role_crossing` audit signal (ADR-006).** Set
 `KANBAN_ROLE_CROSSING_AUDIT` to a truthy value to have the server emit a
@@ -592,20 +607,24 @@ and legacy unbound credentials are not tracked.
 
 ### 6.2 Agent Lifecycle Example (cURL)
 
-The v3 lifecycle (ADR-004) is `BACKLOG → READY → PLANNING → IN_PROGRESS → IN_REVIEW → VALIDATION → READY_TO_SHIP → DONE` (+ `BLOCKED`); only `READY` cards can be claimed. Every committed mutation — including a claim and a log entry — bumps the card's `version`, so each `PATCH` below uses the version returned by the previous call (read it from the response, or `GET /api/tasks/:id?project=…`). The numbers shown are what a fresh card goes through; this exact sequence was run against a 3.2.4 server.
+The v3 lifecycle (ADR-004) is `BACKLOG → READY → PLANNING → IN_PROGRESS → IN_REVIEW → VALIDATION → READY_TO_SHIP → DONE` (+ `BLOCKED`); only `READY` cards can be claimed. Every committed mutation — including a claim and a log entry — bumps the card's `version` (a heartbeat renews the lease only and does not), so each `PATCH` below uses the version returned by the previous call (read it from the response, or `GET /api/tasks/:id?project=…`). The numbers shown are what a fresh card goes through; this exact sequence was run against a 3.29.3 server.
 
 The examples assume the project is configured with **role-bound credentials** in `KANBAN_PROJECT_TOKENS`:
 
 ```bash
-export KANBAN_PROJECT_TOKENS='{"default":{"credentials":[{"token":"tok-build","role":"builder"},{"token":"tok-review","role":"reviewer"},{"token":"tok-test","role":"tester"},{"token":"tok-release","role":"releaser"}]}}'
+export KANBAN_PROJECT_TOKENS='{"default":{"credentials":[{"token":"tok-plan","role":"planner"},{"token":"tok-build","role":"builder"},{"token":"tok-review","role":"reviewer"},{"token":"tok-test","role":"tester"},{"token":"tok-release","role":"releaser"}]}}'
 ```
 
-Each call therefore carries **the credential of the role performing the step** — no `X-Agent-Role` header needed (for a bound credential the role comes from the token; orchestrator steps use the admin credential, which derives `admin`):
+In the agents' shells, `KANBAN_PLANNER_TOKEN`, `KANBAN_BUILDER_TOKEN`, `KANBAN_REVIEWER_TOKEN`, `KANBAN_TESTER_TOKEN` and `KANBAN_RELEASER_TOKEN` hold those five tokens.
+
+Each call therefore carries **the credential of the role performing the step** — no `X-Agent-Role` header needed (for a bound credential the role comes from the token; orchestrator steps use the admin credential, which derives `admin`). Each call also names its agent in `X-Agent-Id` and its harness in `X-Agent-Harness`. Use a different agent id per role: these credentials bind no `agent_id`, so a claim or log without the header is a `400`, and a `PATCH` without it succeeds but records no stage owner and moves no lease.
 
 #### Step 1: Create a Task (Orchestrator)
 ```bash
 curl -X POST http://localhost:4000/api/tasks \
   -H "Authorization: Bearer $KANBAN_ADMIN_TOKEN" \
+  -H "X-Agent-Id: orchestrator" \
+  -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" \
   -d '{
     "id": "task-auth-01",
@@ -622,6 +641,8 @@ curl -X POST http://localhost:4000/api/tasks \
 ```bash
 curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
   -H "Authorization: Bearer $KANBAN_PLANNER_TOKEN" \
+  -H "X-Agent-Id: planner-claude" \
+  -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" \
   -d '{ "status": "READY", "expected_version": 1 }'
 ```
@@ -630,8 +651,10 @@ curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
 ```bash
 curl -X POST "http://localhost:4000/api/tasks/task-auth-01/claim?project=default" \
   -H "Authorization: Bearer $KANBAN_BUILDER_TOKEN" \
+  -H "X-Agent-Id: builder-codex" \
+  -H "X-Agent-Harness: codex" \
   -H "Content-Type: application/json" \
-  -d '{ "agent_id": "builder-codex" }'
+  -d '{}'
 ```
 *Note: only a `READY` card can be claimed; a successful claim moves it `READY → IN_PROGRESS` (`PLANNING` for a planner claim) and starts a lease (10 minutes by default, renewed by logs and heartbeats).*
 
@@ -639,9 +662,10 @@ curl -X POST "http://localhost:4000/api/tasks/task-auth-01/claim?project=default
 ```bash
 curl -X POST "http://localhost:4000/api/tasks/task-auth-01/logs?project=default" \
   -H "Authorization: Bearer $KANBAN_BUILDER_TOKEN" \
+  -H "X-Agent-Id: builder-codex" \
+  -H "X-Agent-Harness: codex" \
   -H "Content-Type: application/json" \
   -d '{
-    "agent_id": "builder-codex",
     "message": "Scaffolded auth middleware; writing unit tests."
   }'
 ```
@@ -650,6 +674,8 @@ curl -X POST "http://localhost:4000/api/tasks/task-auth-01/logs?project=default"
 ```bash
 curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
   -H "Authorization: Bearer $KANBAN_BUILDER_TOKEN" \
+  -H "X-Agent-Id: builder-codex" \
+  -H "X-Agent-Harness: codex" \
   -H "Content-Type: application/json" \
   -d '{ "status": "IN_REVIEW", "expected_version": 4 }'
 ```
@@ -658,6 +684,8 @@ curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
 ```bash
 curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
   -H "Authorization: Bearer $KANBAN_REVIEWER_TOKEN" \
+  -H "X-Agent-Id: reviewer-claude" \
+  -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" \
   -d '{ "status": "VALIDATION", "expected_version": 5 }'
 ```
@@ -666,6 +694,8 @@ curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
 ```bash
 curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
   -H "Authorization: Bearer $KANBAN_TESTER_TOKEN" \
+  -H "X-Agent-Id: tester-agy" \
+  -H "X-Agent-Harness: agy" \
   -H "Content-Type: application/json" \
   -d '{ "status": "READY_TO_SHIP", "expected_version": 6 }'
 ```
@@ -674,10 +704,67 @@ curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
 ```bash
 curl -X PATCH "http://localhost:4000/api/tasks/task-auth-01?project=default" \
   -H "Authorization: Bearer $KANBAN_RELEASER_TOKEN" \
+  -H "X-Agent-Id: releaser-claude" \
+  -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" \
   -d '{ "status": "DONE", "expected_version": 7 }'
 ```
-*A tester cannot set `DONE` (403); only a releaser (or a privileged role) closes a card. A single bound token cannot walk the whole pipeline — this is exactly what keeps a rogue builder from shipping its own work; note the demo map above binds no planner credential (plan it first with the admin or a planner credential if you need `READY → PLANNING`).*
+*A tester cannot set `DONE` (403); only a releaser (or a privileged role) closes a card. A single bound token cannot walk the whole pipeline — this is exactly what keeps a rogue builder from shipping its own work.*
+
+#### 6.2.1 Holding a lease
+
+- **Two clocks.** The lease (`claim_expires_at`) is renewed by a heartbeat, or by a log or PATCH from the holder. The stall clock (`stall_deadline_at`) is moved only by progress: a claim, a log or a PATCH. A card is reclaimed when either runs out.
+- **An expired lease is never renewed (v3.29.1).** Once `claim_expires_at` has passed, a heartbeat or a re-claim by the former holder gets `409` with `reason: "not_lease_holder"`, even before the reaper has swept the card. A log or PATCH is still recorded, but it renews nothing. The 409 carries a `hint` with the way back: normally, wait for the reaper to return the card to `READY` and claim it again. A `READY_TO_SHIP` card, or any card when `KANBAN_REAP_ENABLED=false`, is never reaped, so an operator hands it back with `POST /api/tasks/:id/assign`. `BLOCKED` cards are exempt.
+- **Guard a log against a changed claim (v3.29.1).** Every claim, assignment or hand-off to another agent gives the card a new `claim_id`. Send it as `expected_claim_id` on `POST /api/tasks/:id/logs`; if the card now has a different claim, the answer is `409` with `reason: "claim_id_mismatch"` and nothing is written.
+
+#### 6.2.2 Declared waits (v3.29.0)
+
+A holder that is waiting for something, such as CI, says so with a `wait` on a log:
+
+```bash
+curl -X POST "http://localhost:4000/api/tasks/task-auth-01/logs?project=default" \
+  -H "Authorization: Bearer $KANBAN_BUILDER_TOKEN" \
+  -H "X-Agent-Id: builder-codex" \
+  -H "X-Agent-Harness: codex" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "Waiting on CI run 123.",
+    "wait": { "reason": "CI run 123", "for_ms": 3600000 }
+  }'
+```
+
+- The card then carries `waiting_until` and `waiting_reason`, and `stall_deadline_at` moves out to `waiting_until` when that is later than the normal deadline.
+- `reason` is required, at most 200 characters. `for_ms` is a positive integer.
+- Only the holder, with a live lease, may declare a wait. Anyone else gets `409 not_lease_holder` and the log is not written.
+- Consecutive waits share one budget, `KANBAN_MAX_WAIT_MS` (default 2 h), counted from the first. Each wait is shortened to fit it; once it is spent, further waits get `409 wait_budget_exhausted` and are not written. A plain log or a PATCH ends the wait and starts a fresh budget.
+- The length of a wait does not extend the lease. The log renews it for one normal window, like any holder log, so keep sending heartbeats.
+
+#### 6.2.3 `scripts/agent-watch.mjs`
+
+An agent reads the board only when it takes a turn. This script, which needs only Node, follows one project's event stream on behalf of one agent id. It has two modes:
+
+- **Wake (default):** exits the first time a card held by that agent is warned about or reclaimed, so a terminal with exit notification can wake the agent.
+- **Keep-alive (`--keepalive`, v3.29.0):** stays running and posts a `waiting: <reason>` log with a declared wait before a deadline is reached. It stops after `--max-wait` minutes (default 120), so a stuck agent still loses its card.
+
+```bash
+KANBAN_URL=http://localhost:4000/api KANBAN_TOKEN="$KANBAN_BUILDER_TOKEN" \
+  node scripts/agent-watch.mjs --project default --agent builder-codex \
+    --keepalive --wait-reason "CI run 123" --max-wait 90
+```
+
+`--keepalive` needs `KANBAN_TOKEN` and `--wait-reason`. The token is read only from the environment. Both modes reconnect by themselves when the stream drops, for example during a redeploy.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Stopped by a signal, or `--until-free` was given and the agent holds no cards. |
+| `10` | Stall warning on a held card (wake mode). |
+| `11` | Lease warning on a held card (wake mode); with `--keepalive`, the lease had already expired. |
+| `12` | A held card was reclaimed; with `--keepalive`, also when it is no longer this agent's. |
+| `13` | Stream lost: access refused (401/403), never connected within 2 minutes, or an outage that lasted until close to a held deadline. |
+| `14` | Keep-alive ended: `--max-wait` ran out, or every held card refused its wait. |
+| `64` | Usage error. |
+
+All flags are listed in the [README](../README.md).
 
 ---
 
@@ -697,13 +784,14 @@ def agent_claim_and_build(task_id: str, agent_id: str):
     headers = {
         "Authorization": f"Bearer {TOKEN}",
         "X-Agent-Id": agent_id,
+        "X-Agent-Harness": "codex",  # the harness this agent runs in
         "Content-Type": "application/json"
     }
     
     # 1. Claim task (must be READY)
-    res = requests.post(f"{API_URL}/tasks/{task_id}/claim", params=PROJECT, json={"agent_id": agent_id}, headers=headers)
+    res = requests.post(f"{API_URL}/tasks/{task_id}/claim", params=PROJECT, json={}, headers=headers)
     if res.status_code == 409:
-        print(f"Task {task_id} already claimed by another agent!")
+        print(f"Cannot claim {task_id}: {res.json()['error']}")
         return False
     res.raise_for_status()
     version = res.json()["version"]
@@ -713,10 +801,10 @@ def agent_claim_and_build(task_id: str, agent_id: str):
     requests.post(
         f"{API_URL}/tasks/{task_id}/logs",
         params=PROJECT,
-        json={"agent_id": agent_id, "message": "Starting code generation..."},
+        json={"message": "Starting code generation..."},
         headers=headers
     ).raise_for_status()
-    version = requests.get(f"{API_URL}/tasks/{task_id}", params=PROJECT).json()["version"]
+    version = requests.get(f"{API_URL}/tasks/{task_id}", params=PROJECT, headers=headers).json()["version"]
 
     # 3. Move to review
     requests.patch(
@@ -778,11 +866,12 @@ flowchart TD
 
 | Status Code | Meaning | Common Cause & Resolution |
 |---|---|---|
-| **`400 Bad Request`** | Validation Error | - `X-Agent-Harness` names a harness outside the allowlist on a mutation (v3.22.0; the body lists `allowed_harnesses`).<br>- Missing `id` or `title` during creation.<br>- `id` contains invalid characters (must match `^[A-Za-z0-9_-]+$`).<br>- Missing or non-positive integer `round`.<br>- Malformed status value.<br>- A `role` field in a `PATCH` body — roles are conferred by the credential (or the `X-Agent-Role` header on an unbound credential), never accepted in a mutation body. |
+| **`400 Bad Request`** | Validation Error | - `X-Agent-Harness` names a harness outside the allowlist on a mutation (v3.22.0; the body lists `allowed_harnesses`).<br>- Missing `id` or `title` during creation.<br>- `id` contains invalid characters (must match `^[A-Za-z0-9_-]+$`).<br>- Missing or non-positive integer `round`.<br>- Malformed status value.<br>- Malformed JSON body (`invalid_json`).<br>- A claim, log, comment or heartbeat without `X-Agent-Id` on a credential that binds no `agent_id`.<br>- A malformed `wait`, or any `wait` when `KANBAN_MAX_WAIT_MS=0`.<br>- A `role` field in a `PATCH` body — roles are conferred by the credential (or the `X-Agent-Role` header on an unbound credential), never accepted in a mutation body. |
 | **`401 Unauthorized`** | Authentication Failure | - Missing or mismatched `Authorization: Bearer <token>` or `X-API-Token: <token>`. Check `KANBAN_AUTH_TOKEN`. |
-| **`403 Forbidden`** | Role Access Denied | - Missing `X-Agent-Role` or `role` body property (unbound credentials).<br>- Role not permitted to make transition (e.g. `builder` trying to mark `DONE`).<br>- On a role-bound `KANBAN_PROJECT_TOKENS` credential the role comes from the credential and a conflicting header is ignored (audited as `role_binding_mismatch`) — use the token bound to the required role. |
+| **`403 Forbidden`** | Role Access Denied | - Missing `X-Agent-Role` on an unbound credential.<br>- Role not permitted to make transition (e.g. `builder` trying to mark `DONE`).<br>- On a role-bound `KANBAN_PROJECT_TOKENS` credential the role comes from the credential and a conflicting header is ignored (audited as `role_binding_mismatch`) — use the token bound to the required role. |
 | **`404 Not Found`** | Resource Missing | - Task ID does not exist in store. Verify task ID via `GET /api/tasks`. |
-| **`409 Conflict`** | State Machine or Claim Contention | - Attempting an illegal state transition (e.g. `BACKLOG` $\to$ `DONE`).<br>- Attempting to transition out of terminal state `DONE`.<br>- Attempting to claim a task already held by another agent. |
+| **`409 Conflict`** | State Machine or Claim Contention | - Attempting an illegal state transition (e.g. `BACKLOG` $\to$ `DONE`).<br>- Attempting to transition out of terminal state `DONE`.<br>- Attempting to claim a task already held by another agent.<br>- `Version mismatch`: `expected_version` is stale. The body carries `currentVersion`; re-read the card and retry.<br>- `reason: "not_lease_holder"`: a heartbeat or declared wait from an agent that is not the holder, or a heartbeat, re-claim or wait after the lease expired (§6.2.1).<br>- `reason: "not_claimed"`: a heartbeat on a card that is `READY` or has no owner; claim it instead.<br>- `reason: "claim_id_mismatch"`: `expected_claim_id` on a log does not match the current claim.<br>- `reason: "wait_budget_exhausted"`: consecutive waits used up `KANBAN_MAX_WAIT_MS` (§6.2.2).<br>- `reason: "claim_limit"`, `"not_ready"`, `"status_not_claimable"` or `"dependency_unsatisfied"`: the claim is refused because of the agent's claim cap, the card's status or its open dependencies. |
+| **`413 Payload Too Large`** | Oversized Body | - The JSON body is over 100 KB (`payload_too_large`). |
 | **`500 Internal Error`** | Server / Git Error | - Git persistence failure (e.g. git hook rejection, index lock). Check server terminal logs. |
 | **`503 Unavailable`** | Server Unconfigured | - No auth mechanism is configured (`KANBAN_AUTH_TOKEN`, `KANBAN_AUTH_SECRET`, `KANBAN_PROJECT_TOKENS` and `KANBAN_ADMIN_TOKEN` all unset), **or** `KANBAN_PROJECT_TOKENS` is malformed — bad JSON, an empty token, or a binding with an unknown or privileged role (`runner`/`system`/`human`/`admin`). Mutations are fail-closed until a valid token is configured. |
 

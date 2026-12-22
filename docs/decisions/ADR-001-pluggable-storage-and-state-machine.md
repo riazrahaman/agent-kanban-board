@@ -84,6 +84,10 @@ defaults to an in-repo `server/data` directory (with a one-time warning nudging
 operators to set one explicitly in production); a reusable clone selects `json`
 explicitly or supplies its own `KANBAN_GIT_DIR`.
 
+> **Correction (2026-12-22):** the code default is `json`, not `git`
+> (`getStorage` in `server/store/core.js`). `git` applies only when
+> `KANBAN_STORAGE_BACKEND=git` is set.
+
 ## Consequences
 
 - Standalone use continues to work without configuration.

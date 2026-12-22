@@ -66,11 +66,21 @@ X-API-Token: <token>
 X-Agent-Id: <your-agent-name>
 X-Agent-Role: <role>     # only meaningful on a LEGACY UNBOUND credential —
                          # a role-bound credential forces the role server-side
+X-Agent-Harness: <name>  # which agent tool you run in, e.g. claude or codex
 ```
 
-(The role may alternatively be a `role` field in the JSON body on **create**; a `role`
-field on a `PATCH` is rejected with `400`. Both are lowercased and validated against
-the `VALID_ROLES` set.)
+Send `X-Agent-Id` on **every** write. Unless your credential binds an `agent_id`, the header
+is your identity: an `agent_id` in the JSON body does not count for a non-privileged caller,
+and a claim, heartbeat, log or comment without the header returns `400`.
+
+The role must come from the credential or the `X-Agent-Role` header (lowercased and validated
+against the `VALID_ROLES` set). A `role` field in the JSON body of a task request never
+supplies it, and on a `PATCH` it is rejected with `400`.
+
+`X-Agent-Harness` (v3.22.0) is optional but recommended: cards show which tool did the work.
+Allowed values are `claude`, `codex`, `agy`, `hermes`, `devin`, `pi` and `opencode`, unless the
+owner replaced the list with `KANBAN_AGENT_HARNESSES`. A write with any other value returns
+`400`. A credential can also bind a `harness`, which then wins over the header.
 
 ### Optional: HMAC session tokens (instead of a static bearer token)
 
@@ -113,6 +123,7 @@ TOKEN="tok-build"           # bound to role builder for THIS agent
 curl -X POST "$BASE/api/tasks" \
   -H "Authorization: Bearer $TOKEN_PLANNER" \
   -H "X-Agent-Id: myapp-planner" \
+  -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" \
   -d '{"id":"setup","title":"Provision board","round":1,"status":"BACKLOG","project":"myapp"}'
 
@@ -120,26 +131,34 @@ curl -X POST "$BASE/api/tasks" \
 #    current version (1 for a new card); a stale one is rejected 409 "Version mismatch".
 curl -X PATCH "$BASE/api/tasks/setup?project=myapp" \
   -H "Authorization: Bearer $TOKEN_PLANNER" \
+  -H "X-Agent-Id: myapp-planner" \
+  -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" \
   -d '{"status":"READY","expected_version":1}'
 
 # 3. Claim the next READY task in the project (the role comes from the bound credential,
 #    not from a header — no X-Agent-Role needed). The claim sets owner + lease and moves
 #    READY -> IN_PROGRESS (PLANNING for a planner credential).
-curl -X POST "$BASE/api/tasks/next-claim?agent_id=myapp-builder&project=myapp" \
-  -H "Authorization: Bearer $TOKEN" -H "X-Agent-Id: myapp-builder"
+curl -X POST "$BASE/api/tasks/next-claim?project=myapp" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-Agent-Id: myapp-builder" \
+  -H "X-Agent-Harness: claude"
 
-# 4. Append a log line (also renews the lease).
+# 4. Append a log line (also renews the lease, as long as it has not expired yet).
 curl -X POST "$BASE/api/tasks/setup/logs?project=myapp" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "X-Agent-Id: myapp-builder" \
+  -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" \
-  -d '{"agent_id":"myapp-builder","message":"Started implementation."}'
+  -d '{"message":"Started implementation."}'
 
 # 5. Move it on (role-gated state machine; ?role= in the URL is ignored). The claim and the
 #    log each bumped the version, so read it first: GET /api/tasks/setup?project=myapp.
 #    A builder credential cannot go past IN_REVIEW — the reviewer's own token takes it from there.
 curl -X PATCH "$BASE/api/tasks/setup?project=myapp" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "X-Agent-Id: myapp-builder" \
+  -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" \
   -d '{"status":"IN_REVIEW","expected_version":4}'
 
@@ -195,7 +214,8 @@ renewed before the TTL expires or if the holder stops making progress.
 | `GET` | `/api/events` (SSE) | open |
 | `GET` | `/api/metrics` | open |
 | `GET` | `/api/health`, `/healthz` | open |
-| `POST` | `/api/auth/session` | proof-of-secret |
+| `POST` | `/api/auth/challenge` | open (needs `KANBAN_AUTH_SECRET` on the server) |
+| `POST` | `/api/auth/session` | proof-of-secret, with a fresh challenge |
 
 ---
 
@@ -206,14 +226,19 @@ Named projects persist to `KANBAN_DATA_DIR/tasks/<project>.json` plus
 project reuses `KANBAN_DATA_FILE` (or `server/tasks.json`). No server-side "add project" step
 exists or is needed — the first `createTask` under a new id creates it.
 
-### Getting alerted when a task is reclaimed
+### Getting alerted when a task is reclaimed or about to be
 
 When an agent stops heartbeating, its lease expires and the reaper returns the task to `READY` (owner and lease cleared).
 An active task found with **no owner at all** is normalized the same way, but only after it has sat
 untouched for the orphan grace window (`KANBAN_ORPHAN_GRACE_MS`, decoupled from the claim TTL,
 default 5 min) — so a
-status-only `PATCH` into an active stage is not instantly reverted. You can have the board post a
-full-detail alert to a **Telegram** group or chat on every such reclaim:
+status-only `PATCH` into an active stage is not instantly reverted. A card whose holder keeps the
+lease but stops making progress is reclaimed too.
+
+You can have the board post an alert to a **Telegram** group or chat. By default it sends one for
+every reclaim (`lease_expired`, `orphan_normalized`, `progress_stalled`) and one for each early
+warning before a reclaim: `stall_warning` at 80% of a card's stall window and `lease_warning` at
+80% of its lease. Set `KANBAN_NOTIFY_EVENTS` to choose which ones.
 
 ```bash
 KANBAN_TELEGRAM_BOT_TOKEN=<token from @BotFather>

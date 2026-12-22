@@ -42,7 +42,8 @@ than rendering. Server tests are `server/test/kanban.*.test.js`.
 ## CI and quality gates
 
 CI (`.github/workflows`) runs, on Node 20 and 22: `scripts/check-version-bump.sh`,
-`npm ci`, `npm audit --audit-level=high`, `make sec`, tests, build. `make sec`
+`npm ci`, `scripts/npm-audit-gate.mjs` (high-severity `npm audit` with dated
+exemptions in `scripts/audit-allowlist.json`), `make sec`, tests, build. `make sec`
 fails on any tracked file containing a `/Users/<name>` or `/home/<name>` path and
 on `dangerouslySetInnerHTML` in `client/src`, so never write absolute home paths
 into tracked files - docs and this guide included.
@@ -58,6 +59,24 @@ the credential, and a conflicting `X-Agent-Role` header is ignored and audited
 credential may also bind `agent_id`, and that bound identity wins over
 `X-Agent-Id` and over any body `agent_id` (a conflict is audited as
 `identity_binding_mismatch`).
+
+Rules for agents calling the API:
+
+- Send `X-Agent-Id` on every write. A body `agent_id` is not identity for a
+  non-privileged caller, so a claim, heartbeat, log or comment without the
+  header (or a bound identity) is a `400`.
+- Send `X-Agent-Harness` too (v3.22.0): one of `claude`, `codex`, `agy`,
+  `hermes`, `devin`, `pi`, `opencode`, or the `KANBAN_AGENT_HARNESSES` list. An
+  unlisted value on a write is a `400`. A credential may bind `harness`; the
+  bound value wins and a conflict is audited as `harness_binding_mismatch`.
+- Every task body carries `claim_id` (v3.29.1), new on each claim, assignment or
+  hand-off to another agent, and `null` when nobody holds the card.
+  `POST /tasks/:id/logs` accepts `expected_claim_id` and answers
+  `409 claim_id_mismatch`, writing nothing, when it differs.
+- A lease past `claim_expires_at` is never renewed by its former holder
+  (v3.29.1), even before the reaper sweeps it. Their log or `PATCH` is still
+  recorded but renews nothing; a heartbeat or re-claim gets
+  `409 not_lease_holder`. A `BLOCKED` card is exempt.
 
 ## Architecture
 
@@ -203,15 +222,17 @@ page's shell is `components/About.tsx`; its article body and figures are
 read all of them via `lib/aboutSources.mjs`.
 
 **Design contract.** `DESIGN.md` is the source of truth (editorial-minimalist).
-Machine-enforced bans across `client/src`: no `shadow-*`, no `rounded-full`
-(DESIGN.md says "any radius" is off-system, but the test only matches
-`rounded-full`), no Inter/Roboto, no person glyph U+1F464, and no Tailwind
-border classes interpolated in template strings (invisible to the JIT scanner).
+Bans enforced on every `.ts`/`.tsx` file in `client/src`: no `shadow-*`, no
+`rounded-full`, no Inter/Roboto, no `outline-none`/`-hidden`/`-0`. Narrower
+checks: the person glyph U+1F464 only in the files listed in `DESIGN.md` section
+12, any other radius only in `BugReportDialog.tsx`, and interpolated Tailwind
+border classes (invisible to the JIT scanner) only `border-t` in
+`lib/columnColors.ts`. Follow all of them everywhere, tested or not.
 Responsive rules in `DESIGN.md` section 10 are guarded by `responsive.test.mjs`
 and `mobileToolbar.test.mjs`. Touch ergonomics use `pointer: coarse` (Tailwind
-`pointer-coarse:` variants plus one unlayered `@media (pointer: coarse)` font
-rule in `index.css`), not width breakpoints, so mouse layouts at any width stay
-dense.
+`pointer-coarse:` variants) plus one unlayered `@media (any-pointer: coarse)`
+font rule in `index.css` (so an iPad with a trackpad attached still gets it), not
+width breakpoints, so mouse layouts at any width stay dense.
 
 ## Release discipline (enforced by tests/CI)
 
@@ -219,9 +240,11 @@ Every user-visible change bumps the version (policy text: README "Releasing");
 docs-only and test-only changes do not. A release must update, in lockstep:
 `server/package.json` (the UI reads the version live from it via `/api/health`)
 and root `package.json`; a new `## [x.y.z] - YYYY-MM-DD` section plus the tag
-list at the top of `CHANGELOG.md`; the version headers in `docs/` and
-`docs/with-images/`; and `skills/kanban/SKILL.md` frontmatter. After bumping,
-run `npm --prefix server install --package-lock-only` so
+list at the top of `CHANGELOG.md`; the version headers in
+`docs/SYSTEM_DESIGN_AND_ARCHITECTURE.md` and
+`docs/USER_AND_OPERATOR_MANUAL.md`; the three walkthrough files described below;
+and `skills/kanban/SKILL.md` frontmatter. After bumping, run
+`npm --prefix server install --package-lock-only` so
 `server/package-lock.json`'s own version fields match (they drifted in
 2.16.0/2.16.1). Then an annotated tag `vX.Y.Z`, pushed only after CI is green on
 main: Railway waits for CI, so a red CI leaves the tag undeployed (v2.16.0 was
@@ -300,18 +323,8 @@ copies.
   name, so a computed or destructured lookup is invisible to them. Each one also
   needs a `DESCRIPTIONS` entry in `scripts/gen-config-reference.mjs` and an
   `.env.example` line, or the drift test fails.
-- `docs/images/*.svg`, and the diagram embeds inside the three
-  `docs/with-images/*.md` copies, are **generated** by
-  `node scripts/generate-diagram-images.js` (renders via mermaid.ink over the
-  network) from the matching `docs/*.md` sources - edit the source doc and
-  regenerate rather than hand-editing a diagram or an embed. The release version
-  header in those copies *is* bumped by hand, in step with the source (see
-  Release discipline); only the three files keyed in `DIAGRAM_METADATA` are
-  regenerated at all. The script pairs the **Nth mermaid block in a file with
-  the Nth entry** of that file's `DIAGRAM_METADATA` array by position, so
-  inserting a diagram mid-document silently relabels every one after it. A
-  mermaid `Note` cannot contain a semicolon (it breaks the sequence parser with
-  a 400).
+- Diagrams in `docs/*.md` are inline mermaid blocks. A mermaid `Note` cannot
+  contain a semicolon (it breaks the sequence parser).
 - A test that spawns a **real** server must set both `KANBAN_DATA_FILE` and
   `KANBAN_DATA_DIR` - setting only the dir still loads the real
   `server/tasks.json`. For a spawned child, reserve a free port by letting the OS
@@ -347,8 +360,9 @@ copies.
   inside the `data-testid="header-controls"` group, which is `hidden` below `md`
   until the overflow toggle opens it (state persisted as `kanban.headerOpen`),
   so on a phone it is one tap deeper than the About CTA. The header icon shares
-  a border with the theme toggle and claws back its own slice of the row's gap
-  (`App.tsx`, `md:-ml-2`, applied only when it renders) specifically so the
+  a border with the theme toggle, and the token field gives up exactly the icon's
+  width (`App.tsx`, `tokenInputBugIconClawback`: 27px mouse / 44px coarse pointer
+  from `md` up, applied only when the feature is on) specifically so the
   header height stays IDENTICAL with the feature on vs off at every width,
   guarded by `scripts/check-header-layout.mjs`. Real touch phones measure taller
   than a desktop window (`pointer: coarse` 44px targets), so check both.

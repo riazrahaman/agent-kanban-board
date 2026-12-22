@@ -3,10 +3,8 @@
 //
 // The CI audit step used to run `npm audit --audit-level=high` directly, which
 // hard-fails on ANY advisory at or above the level. When an advisory has no
-// patched release upstream (GHSA-fc5q-39xc-vjpf: picomatch ReDoS,
-// CVE-2026-112366 - every published picomatch is affected and the fix PR is
-// still unmerged), the audit cannot be satisfied by any dependency change and
-// blocks every commit on main.
+// patched release upstream, the audit cannot be satisfied by any dependency
+// change and blocks every commit on main.
 //
 // This gate keeps the same bar - fail on any advisory at or above --level -
 // except for advisories listed in scripts/audit-allowlist.json, where each

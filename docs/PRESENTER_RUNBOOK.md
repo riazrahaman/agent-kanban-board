@@ -1,7 +1,7 @@
 # Agent Kanban Board — Presenter's Runbook
 
 **Audience:** whoever is demoing this board live.
-**System:** Agent Kanban Board v3.29.3
+**System:** Agent Kanban Board v3.29.4
 **Status:** living document — see [§11 Keeping this file alive](#11-keeping-this-file-alive). It is version-pinned by `server/test/kanban.version.test.js`, so a release that forgets it fails CI.
 
 This is one ordered path from a clean machine to a live reclaim alert. It does not
@@ -172,18 +172,36 @@ export KANBAN_TELEGRAM_BOT_TOKEN="<token from @BotFather>"
 export KANBAN_TELEGRAM_CHAT_ID="-1001234567890"   # negative for a group
 ```
 
-**To make one fire on stage**, claim a card with a short lease and then say nothing:
+**To make one fire on stage**, claim a card with a short lease and then say nothing. Use a
+separate card, so the version numbers in §8 stay as written, and a separate agent id,
+because any write by a holder renews the lease on every card it holds:
 
 ```bash
-curl -X POST "localhost:4000/api/tasks/demo-01/claim?project=demo" \
-  -H "X-API-Token: tok-build" \
+# seed a claimable card                         -> 201 READY, version 1
+curl -X POST "localhost:4000/api/tasks" \
+  -H "X-API-Token: tok-plan" \
   -H "Content-Type: application/json" \
-  -d '{ "agent_id": "builder-1", "lease_ms": 60000 }'
+  -d '{"id":"demo-02","project":"demo","title":"Agent that goes quiet","status":"READY","round":1}'
+
+# claim it with a 60 s lease, then go quiet     -> 200 IN_PROGRESS, version 2
+curl -X POST "localhost:4000/api/tasks/demo-02/claim?project=demo" \
+  -H "X-API-Token: tok-build" \
+  -H "X-Agent-Id: builder-quiet" \
+  -H "Content-Type: application/json" \
+  -d '{ "agent_id": "builder-quiet", "lease_ms": 60000 }'
 ```
 
-`KANBAN_MIN_LEASE_MS` clamps the lease to 60s, so roughly a minute later the reaper
-returns the card to `READY`, the board updates live, and Telegram receives the alert.
+60 s is the shortest lease `KANBAN_MIN_LEASE_MS` allows by default, and the reaper sweeps
+every 30 s (`KANBAN_REAP_INTERVAL_MS`). So 60 to 90 seconds later the card returns to
+`READY`, the board updates live, and Telegram receives the alert. A "Lease expiring"
+message may arrive first: a sweep that lands after 80% of the lease (48 s here) sends a
+`lease_warning`, which is not yet the reclaim.
 Line to deliver while it happens: *"nobody noticed that agent died — the board did."*
+
+If asked how an agent waits on slow CI without being reclaimed: the holder can add
+`"wait":{"reason":"CI run","for_ms":3600000}` to a log (v3.29.0), which pushes back the
+stall deadline but not the lease, so it must still heartbeat. Adding `expected_claim_id`
+(v3.29.1) makes the server refuse the log if the card has since been claimed anew.
 
 Variables and tuning: manual §3.1.1. Why it fires: `ONBOARDING.md` §"Getting alerted
 when a task is reclaimed".
@@ -251,7 +269,10 @@ detail: manual §3.1.2; variables and troubleshooting: `README.md` §"Ask the Bo
 Run these in order against the local board, with the browser visible. Every call bumps
 `version`, so each `expected_version` is the one the previous response returned. Each
 step carries **that role's own credential** from the §5.3 map — the role comes from
-the credential, so no `X-Agent-Role` header is sent at all.
+the credential, so no `X-Agent-Role` header is sent at all. The §5.3 credentials bind a
+role but not an identity, so each agent names itself in `X-Agent-Id`; an `agent_id` in the
+body alone is refused with `400`. `X-Agent-Harness` is optional and records which tool the
+agent runs in.
 
 ```bash
 B="localhost:4000/api/tasks"
@@ -268,38 +289,39 @@ curl -X PATCH "$B/demo-01?project=demo" -H "$T" \
 # 3. builder claims it   <- owner + lease set  -> 200 IN_PROGRESS, version 3
 T="X-API-Token: tok-build"
 curl -X POST "$B/demo-01/claim?project=demo" -H "$T" \
+  -H "X-Agent-Id: builder-1" -H "X-Agent-Harness: claude" \
   -H "Content-Type: application/json" -d '{"agent_id":"builder-1"}'
 
 # 4. a second builder tries the same card      -> 409 "already claimed by builder-1"
-curl -X POST "$B/demo-01/claim?project=demo" -H "$T" \
+curl -X POST "$B/demo-01/claim?project=demo" -H "$T" -H "X-Agent-Id: builder-2" \
   -H "Content-Type: application/json" -d '{"agent_id":"builder-2"}'
 
 # 5. progress log (also renews the lease)      -> 200, version 4
-curl -X POST "$B/demo-01/logs?project=demo" -H "$T" \
+curl -X POST "$B/demo-01/logs?project=demo" -H "$T" -H "X-Agent-Id: builder-1" \
   -H "Content-Type: application/json" -d '{"agent_id":"builder-1","message":"Scaffolded; writing tests."}'
 
 # 6. stale write                               -> 409 Version mismatch (expected 4)
-curl -X PATCH "$B/demo-01?project=demo" -H "$T" \
+curl -X PATCH "$B/demo-01?project=demo" -H "$T" -H "X-Agent-Id: builder-1" \
   -H "Content-Type: application/json" -d '{"status":"IN_REVIEW","expected_version":1}'
 
 # 7. walk it out, credential by credential. Each call takes the version the previous one returned.
-curl -X PATCH "$B/demo-01?project=demo" -H "$T" \
+curl -X PATCH "$B/demo-01?project=demo" -H "$T" -H "X-Agent-Id: builder-1" \
   -H "Content-Type: application/json" -d '{"status":"IN_REVIEW","expected_version":4}'      # -> version 5
 T="X-API-Token: tok-review"
-curl -X PATCH "$B/demo-01?project=demo" -H "$T" \
+curl -X PATCH "$B/demo-01?project=demo" -H "$T" -H "X-Agent-Id: reviewer-1" \
   -H "Content-Type: application/json" -d '{"status":"VALIDATION","expected_version":5}'     # -> version 6
 T="X-API-Token: tok-test"
-curl -X PATCH "$B/demo-01?project=demo" -H "$T" \
+curl -X PATCH "$B/demo-01?project=demo" -H "$T" -H "X-Agent-Id: tester-1" \
   -H "Content-Type: application/json" -d '{"status":"READY_TO_SHIP","expected_version":6}'  # -> version 7
 
 # 8. the wrong role tries to close it          -> 403 "Role 'builder' is not authorized"
 T="X-API-Token: tok-build"
-curl -X PATCH "$B/demo-01?project=demo" -H "$T" \
+curl -X PATCH "$B/demo-01?project=demo" -H "$T" -H "X-Agent-Id: builder-1" \
   -H "Content-Type: application/json" -d '{"status":"DONE","expected_version":7}'
 
 # 9. the releaser closes it                    -> 200 DONE
 T="X-API-Token: tok-release"
-curl -X PATCH "$B/demo-01?project=demo" -H "$T" \
+curl -X PATCH "$B/demo-01?project=demo" -H "$T" -H "X-Agent-Id: releaser-1" \
   -H "Content-Type: application/json" -d '{"status":"DONE","expected_version":7}'
 ```
 
@@ -332,6 +354,7 @@ sequence with expected version numbers: manual §6.2. Python client: §6.3.
 | Ask refuses a question | Rate cap: 3 per IP per hour, 50 per day by default; a question the model was sent counts even if it then failed or timed out | Raise `KANBAN_ASK_PER_IP_PER_HOUR` (§7); on the hosted board, wait |
 | `429` on requests with a wrong token | Failed-auth throttling, on by default since v3.13.0 (60 failures per address per window) | Fix the token; valid credentials are still served. Locally, `KANBAN_AUTH_RATE_LIMIT_PER_MIN=0` turns it off |
 | `400 round must be a positive integer` | `POST /tasks` without `round` | Add `"round": 1` — it is required on create |
+| `400 agent_id is required` on a claim or log | No `X-Agent-Id` header; an `agent_id` in the body alone is not accepted from a worker credential | Add `-H "X-Agent-Id: builder-1"` |
 | `400 Invalid X-Agent-Harness header` | v3.22.0: the harness name is not on the allowlist (`claude`, `codex`, `agy`, `hermes`, `devin`, `pi`, `opencode` by default; Antigravity is `agy`), or (v3.22.1) the header was repeated with differing names. Nothing was written, and it is not a failed-auth strike | Send one of the values the error lists, or drop the header; `KANBAN_AGENT_HARNESSES` replaces the list |
 | `409 Invalid state transition` where you expected `403` | The edge is illegal, so the role gate never ran | Reach a state where the edge is legal first (§8) |
 | Board empty in the browser | Wrong `?project=`, or a token that cannot see it | Check `GET /api/projects` with that token |
@@ -345,14 +368,13 @@ Decision tree and error catalogue: manual §7.
 | Topic | File |
 |---|---|
 | Operator reference, every variable, UI guide | `docs/USER_AND_OPERATOR_MANUAL.md` |
-| Same, with diagrams rendered inline | `docs/with-images/USER_AND_OPERATOR_MANUAL.md` |
 | Architecture, state machine, concurrency | `docs/SYSTEM_DESIGN_AND_ARCHITECTURE.md` |
 | Connecting a new project (client side) | `ONBOARDING.md` |
 | Every env var, generated and drift-tested | `docs/CONFIGURATION.md` |
 | The orchestrator protocol itself | `skills/kanban/SKILL.md` |
 | Feature-level detail and API reference | `README.md` |
 | Per-file technical reference | `docs/FILE_BY_FILE_EXPLANATION.md` |
-| Design decisions | `docs/decisions/ADR-001…005` |
+| Design decisions | `docs/decisions/` (ADR-001 to ADR-006) |
 | Restore runbook | `docs/RESTORE.md` |
 | This runbook as a shareable web page | `docs/presentation/index.html` |
 | The same material as a 15-slide deck | `docs/presentation/deck/` |

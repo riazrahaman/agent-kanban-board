@@ -83,7 +83,7 @@ export { taskMatchesHarness };
 // ./store/core.js. The extracted subsystems — listeners, aggregates, leases,
 // archive, trash, backups — import that module directly instead of importing
 // store.js, so there is no cycle. Everything they expose is re-exported below
-// with its original identity, so the routes and the 54 test files that import
+// with its original identity, so the routes and the test files that import
 // from '../store.js' are unaffected (kanban.modulesplit.test.js pins the
 // identities, including store.writeAtomic === task-identity.writeAtomic).
 //

@@ -43,8 +43,8 @@ jobs:
 
       - name: Audit Dependencies
         # Dated-allowlist gate instead of a bare `npm audit --audit-level=high`:
-        # advisories with NO upstream fix (GHSA-fc5q-39xc-vjpf, picomatch ReDoS)
-        # would otherwise block every commit indefinitely. The bar is unchanged
+        # an advisory with NO upstream fix would otherwise block every commit
+        # indefinitely. The allowlist is normally empty. The bar is unchanged
         # for everything else; exemptions live in scripts/audit-allowlist.json
         # with a written reason and an expiry date, and expire fail-closed.
         run: |
