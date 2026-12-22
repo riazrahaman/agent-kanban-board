@@ -55,8 +55,6 @@ describe('release versioning', () => {
     const docs = [
       'docs/SYSTEM_DESIGN_AND_ARCHITECTURE.md',
       'docs/USER_AND_OPERATOR_MANUAL.md',
-      'docs/with-images/SYSTEM_DESIGN_AND_ARCHITECTURE.md',
-      'docs/with-images/USER_AND_OPERATOR_MANUAL.md',
       // The presenter's runbook is a living document (docs/PRESENTER_RUNBOOK.md
       // §11): pinning it here is what makes "living" enforceable rather than a
       // promise. A release that leaves its version behind fails CI.

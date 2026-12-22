@@ -48,21 +48,26 @@ driving the board over plain HTTP; humans watch.
 **`server/server.js` — composition root.** `createApp()` mounts in this exact
 order (important for security and for the unauthenticated routes):
 
-1. `configureCors()` (`middleware/cors.js`) — allow-list, never `*`.
-2. `express.json()`.
-3. `app.set('trust proxy', resolveTrustProxy())` and `query parser = extended`.
-4. `app.use('/api/auth', authRouter)` — the HMAC handshake must be reachable
+1. `createSecurityHeadersMiddleware()` (`middleware/securityHeaders.js`) — first,
+   so every response carries the headers and the CSP.
+2. `compression()` — everything except `/api/events`, which must flush frame by
+   frame and compresses its own stream.
+3. `configureCors()` (`middleware/cors.js`) — allow-list, never `*`.
+4. `express.json()`.
+5. `app.set('trust proxy', resolveTrustProxy())`, `forwardedHeaderWarning`, and
+   `query parser = extended`.
+6. `app.use('/api/auth', authRouter)` — the HMAC handshake must be reachable
    before the auth middleware.
-5. `app.use('/api/bug-reports', createBugReportsRouter())` — public, its own
+7. `app.use('/api/bug-reports', createBugReportsRouter())` — public, its own
    in-memory limiter.
-6. `app.use('/api/ask', createAskRouter())` — public, its own password gate.
-7. `createAuthMiddleware()` then `createRateLimitMiddleware()`.
-8. Feature routers: `/api/tasks`, `/api/projects`, `/api/metrics`, `/api/audit`,
-   `/api/health`, `/healthz`, `/api/settings`, `/api/milestones`, `/api/agents`.
-9. `GET /api/events` — the SSE stream (diff by default; `?mode=snapshot`,
-   `?project=`, `?prime=1`, `?ticket=`; capped by `KANBAN_MAX_SSE_STREAMS`).
-10. Static `client/dist` + SPA catch-all (`GET {*splat}` → `index.html`).
-11. A global error handler that maps body-parser errors to 400/413/415.
+8. `app.use('/api/ask', createAskRouter())` — public, its own password gate.
+9. `createAuthMiddleware()` then `createRateLimitMiddleware()`.
+10. Feature routers: `/api/tasks`, `/api/projects`, `/api/metrics`, `/api/audit`,
+    `/api/health`, `/healthz`, `/api/settings`, `/api/milestones`, `/api/agents`.
+11. `GET /api/events` — the SSE stream (diff by default; `?mode=snapshot`,
+    `?project=`, `?prime=1`, `?ticket=`; capped by `KANBAN_MAX_SSE_STREAMS`).
+12. Static `client/dist` + SPA catch-all (`GET {*splat}` → `index.html`).
+13. A global error handler that maps body-parser errors to 400/413/415.
 
 `startServer()` calls `loadStore()`, warns about auth/CORS/credential-map gaps,
 then starts the reaper, audit sink, backups, notifier and webhooks, wiring each
@@ -130,7 +135,7 @@ sheet. `lib/useClaimCoordinator.ts` is the **single writer on the browser side**
   notify(opts) → diffListeners {kind,task,prev,project} + auditListeners
         │
         ├─ SSE  GET /api/events   →  task.<kind> frames to browsers
-        ├─ notifier.js            →  Telegram (reclaimed events)
+        ├─ notifier.js            →  Telegram (reclaims + stall/lease warnings)
         ├─ webhooks.js            →  signed JSON to subscriber URLs
         └─ auditLog.js            →  <data>/audit.jsonl (opt-in)
 ```
@@ -165,7 +170,8 @@ BACKLOG → READY → PLANNING → IN_PROGRESS → IN_REVIEW → VALIDATION → 
 
 **Legacy aliases** (`normalizeStatus`, accepted on input and on load):
 `TODO → BACKLOG`, `BUILDING → IN_PROGRESS`, `IN_TEST → VALIDATION`. Lowercase is
-uppercased. `ACTIVE_STATUSES` = `PLANNING, IN_PROGRESS, IN_REVIEW, VALIDATION`.
+uppercased. `ACTIVE_STATUSES` = `PLANNING, IN_PROGRESS, IN_REVIEW, VALIDATION,
+READY_TO_SHIP` (the reaper skips `READY_TO_SHIP`).
 
 ### Roles (`canRoleTransition`)
 
@@ -194,8 +200,8 @@ dependencies (`dependencyGate`).
 - `last_progress_at`: last time **this card's content** changed (claim, log,
   PATCH) — distinct from lease renewal. Only a fresh claim or a real write
   advances it; a **sibling lease renewal does not**.
-- Renewal: the holder's `heartbeat`, `logs`, or any holder `PATCH` push the
-  deadline out. `renewAllLeases` / holder-write sibling renewal re-arm the
+- Renewal: the holder's `heartbeat`, `logs`, or any holder `PATCH` push
+  `claim_expires_at` out, but only while the lease is still live (below). `renewAllLeases` / holder-write sibling renewal re-arm the
   holder's *other* active leases in the same lock (default on;
   `KANBAN_HOLDER_WRITE_RENEWS_ALL=0` disables). Only `READY` (or an already-active
   held card for renewal) is claimable; `BACKLOG` is refused.
@@ -215,6 +221,40 @@ dependencies (`dependencyGate`).
   `READY` always releases owner + lease (any caller) and a heartbeat on a
   `READY` card is refused (`409 not_claimed`). `DONE` keeps its owner.
 
+- **A lapsed lease is never renewed (v3.29.1).** Once `claim_expires_at` has
+  passed, swept or not, a single-card heartbeat (privileged callers included) or
+  a re-claim of the active card gets `409 not_lease_holder` with a recovery
+  `hint`. A log or `PATCH` is still accepted but renews neither this lease nor
+  the holder's others. Recovery: claim again from `READY` after the sweep, or an
+  operator `POST /:id/assign`. `BLOCKED` cards are exempt; leaving `BLOCKED` for
+  an active stage re-arms the lease.
+- **`claim_id` (v3.29.1).** Fresh on every claim, re-claim, assignment and
+  hand-off to a different worker; kept across renewals; `null` when released.
+  `POST /:id/logs` accepts `expected_claim_id` to pin a write to one claim.
+- **Stall deadline (v3.25.0).** Every task body carries `stall_deadline_at` and
+  `stall_window_ms`, derived on read from `last_progress_at` by the same
+  predicate the reaper uses, and `null` when the stall check does not cover the
+  card. A heartbeat does not move it.
+- **Early warnings.** The sweep emits `task.stall_warning` at 80% of the stall
+  window (v3.25.0) and `task.lease_warning` at 80% of the lease window
+  (v3.27.0), once per window, on SSE, Telegram, webhooks and audit. They do not
+  change the card.
+- **Declared waits (v3.29.0).** `POST /:id/logs` accepts
+  `wait: {reason, for_ms}` from the live holder. It moves `stall_deadline_at`
+  out to `waiting_until`. Consecutive waits share one budget,
+  `KANBAN_MAX_WAIT_MS` (default 7200000; `0` disables waits). A plain log, a
+  `PATCH` or a custody change ends the wait.
+- **Harness attribution (v3.22.0).** A caller declares its harness with
+  `X-Agent-Harness`, or its credential binds one. The allowlist is
+  `KANBAN_AGENT_HARNESSES`; an unlisted value on a mutation is a plain `400`.
+  Cards record `stage_harnesses` and `last_actor`, and log and comment entries
+  record `role` and `harness` (`store/attribution.js`).
+
+The full lease model is in
+[`SYSTEM_DESIGN_AND_ARCHITECTURE.md`](SYSTEM_DESIGN_AND_ARCHITECTURE.md) §5.3.
+`scripts/agent-watch.mjs` is the helper an agent runs to hear the warnings, or
+with `--keepalive` to post bounded waits.
+
 ### The 409s
 
 Two semantically opposite `409`s, distinct payloads:
@@ -223,8 +263,8 @@ Two semantically opposite `409`s, distinct payloads:
   `details: { expected, provided }` and the route adds `currentVersion`. Re-fetch
   and retry. Raised by `versionConflict` from `expected_version` (body) or
   `If-Match` (header).
-- **"Task … is already claimed by …"** — *contention*, a live lease held
-  elsewhere. Retrying is pointless until it lapses. Carries no version, no reason.
+- **"Task … is already claimed by …"** — *contention*, another agent owns the
+  card. Retrying is pointless until the lease lapses and the reaper sweeps it. Carries no version, no reason.
 
 Other reason-tagged `409`s (branch on `reason`):
 
@@ -234,8 +274,10 @@ Other reason-tagged `409`s (branch on `reason`):
 | `not_ready` | still in `BACKLOG` — promote to `READY` first |
 | `status_not_claimable` | not `READY` and not an active held card |
 | `claim_limit` | caller already at `KANBAN_MAX_CLAIMS_PER_AGENT` |
-| `not_claimed` | heartbeat on a task with no owner |
-| `not_lease_holder` | heartbeat by a non-holder, non-privileged caller |
+| `not_claimed` | heartbeat on a task with no owner, or on a `READY` card |
+| `not_lease_holder` | heartbeat by a non-holder, non-privileged caller (no `hint`); heartbeat on a lapsed lease by its last holder or a privileged caller, or a re-claim of it by its last holder (these carry a `hint`); a declared `wait` from a caller who is not the live holder |
+| `wait_budget_exhausted` | consecutive declared waits have used up `KANBAN_MAX_WAIT_MS`; nothing is written |
+| `claim_id_mismatch` | `expected_claim_id` on a log is not the card's current `claim_id`; nothing is written |
 
 (The state-machine also returns a plain `409` for an illegal transition with no
 `reason`; creating a duplicate `${project}/${id}` is a different `409`.)
@@ -252,7 +294,8 @@ candidate is tagged and **reclaimed to `READY`** (owner + lease cleared,
 - `progress_stalled` — held card whose `last_progress_at` is older than
   `KANBAN_PROGRESS_STALL_MS` (default 1800000; `0` disables). `IN_REVIEW` and
   `VALIDATION` use the longer `KANBAN_STAGE_STALL_MS` (default 86400000) instead,
-  since a decision-pending stage is quiet by design (v3.20.0).
+  since a decision-pending stage is quiet by design (v3.20.0). An active declared
+  wait pushes this deadline out.
 - `lease_expired` — `claim_expires_at` in the past.
 
 > Reclaims go to **READY** (claimable again), not `BACKLOG`, since ADR-004. Some
@@ -330,9 +373,9 @@ project via `getStorage(project)`.
   load, compacted at `KANBAN_JOURNAL_COMPACT_BYTES`, default 1 MB). Archive,
   trash and settings live in sibling `archive/`, `trash/`, `settings/` paths.
 - **`GitYamlStorage`** — one YAML card per task (`<id>.yml`), **one real git commit
-  per transition** (`ops(<project>/<id>): kanban <STATUS>`), enabling
-  `KANBAN_GIT_COMMIT=0` to skip commits. **Requires a positive-integer `round`**
-  on every task; missing/invalid `round` throws.
+  per transition** (`ops(<project>/<id>): kanban <STATUS>`), unless
+  `KANBAN_GIT_COMMIT=false` (only the exact value `false` skips commits; `0` does
+  not). **Requires a positive-integer `round`** on every task; missing/invalid `round` throws.
 
 **Fail-closed boot.** If the JSON file exists but cannot be parsed (or the project
 directory is unreadable), `JsonStorage.load()` throws; `startServer` awaits
@@ -378,7 +421,9 @@ copy that leaves the volume. Marker file `<backup root>/.telegram-last-sent`.
   are ignored in production (NODE_ENV=production or Railway) with a startup warning. `GET /api/bug-reports/config` returns the site key. Never
   logs the bot token, secret, report text, message or client IP.
 - **Telegram notifier** (`notifier.js`) — an `onDiff` subscriber that posts a
-  full-detail alert when a card is reclaimed. Off unless **both**
+  full-detail alert when a card is reclaimed (`lease_expired`,
+  `orphan_normalized`, `progress_stalled`) or about to be (`stall_warning`,
+  `lease_warning`). Off unless **both**
   `KANBAN_TELEGRAM_BOT_TOKEN` and `KANBAN_TELEGRAM_CHAT_ID` are set; filter with
   `KANBAN_NOTIFY_EVENTS`, `KANBAN_NOTIFY_PROJECTS`, `KANBAN_BOARD_URL`,
   `KANBAN_NOTIFY_INCLUDE_DESC`, `KANBAN_NOTIFY_MIN_INTERVAL_MS`. Fail-silent.
@@ -386,14 +431,19 @@ copy that leaves the volume. Marker file `<backup root>/.telegram-last-sent`.
   (`{event:'task.changed',kind,project,task_id,status,…}`) for every committed
   mutation to each `KANBAN_WEBHOOK_URLS`; optional HMAC
   `x-kanban-signature` over `${timestamp}.${body}` with `KANBAN_WEBHOOK_SECRET`.
-  Off by default; fail-silent.
+  Off by default. Transient failures retry with backoff; a delivery failure never
+  affects the board write.
 - **Audit log** (`auditLog.js`) — `KANBAN_AUDIT_LOG` truthy appends one compact
   JSON line per mutation to `<data>/audit.jsonl`; `GET /api/audit` reads it
   (newest-first, filter by `since`/`project`/`kind`).
 - **Ask-the-Board** (`routes/ask.js` + `askKnowledge.js`, mounted public). A
   **read-only, password-gated** Q&A over the board's protocol and source. Off
-  unless **both** `KANBAN_ASK_OPENROUTER_API_KEY` and `KANBAN_ASK_PASSWORD` are
-  set. `GET /api/ask/config` reports `{enabled,gated}`, plus `provider`, `model` and `scope` only when a valid `x-ask-pass` is sent (wrong passwords count toward the Ask lockout). `POST /api/ask`
+  unless `KANBAN_ASK_PASSWORD` is set. The default `openrouter` provider also
+  needs `KANBAN_ASK_OPENROUTER_API_KEY`; the `ollama` provider works without it
+  (chosen by `KANBAN_ASK_PROVIDER=ollama`, or automatically when
+  `KANBAN_ASK_OLLAMA_HOST` is set and no OpenRouter key is). The snapshot covers
+  every project by default, by owner decision (AGENTS.md, "Owner decisions");
+  `KANBAN_ASK_SNAPSHOT_PROJECTS` narrows it. `GET /api/ask/config` reports `{enabled,gated}`, plus `provider`, `model` and `scope` only when a valid `x-ask-pass` is sent (wrong passwords count toward the Ask lockout). `POST /api/ask`
   requires the `x-ask-pass` header and `{question}` (3–500 chars); it builds a
   system prompt from a curated protocol pack, **retrieved source excerpts**
   from a cached symbol/topic index of `server/`, `client/src/` and `scripts/`
@@ -435,7 +485,7 @@ PORT=4000 HOST=127.0.0.1 npm --prefix server start
 Server tests are `node --test` over `server/test/*.test.js`; client tests are
 `node --test src/**/*.test.mjs`.
 
-**Local Ask preview** — set both secrets, then `POST /api/ask` with the
+**Local Ask preview** (OpenRouter) — set both secrets, then `POST /api/ask` with the
 `x-ask-pass` header:
 
 ```sh
@@ -497,7 +547,7 @@ Release flow (from `README.md` → Releasing and `CHANGELOG.md`):
    reads `server/package.json` live from `GET /api/health`); additive → minor,
    fix/polish → patch, breaking → major.
 3. Add a dated `## [x.y.z] — YYYY-MM-DD` section to `CHANGELOG.md` and sync the
-   version string in the four doc files (see the guard below).
+   version string in the pinned files (see the guard below).
 4. `git merge --no-ff` into `main`, push, create an **annotated tag**
    (`git tag -a vX.Y.Z -m …`), push the tag, and cut a GitHub Release.
 
@@ -505,9 +555,11 @@ Guards that enforce this:
 
 - **`server/test/kanban.version.test.js`** — `server/package.json` and
   `package.json` must match; version must be a semver triple; `CHANGELOG.md` must
-  contain a `## [<version>]` section; and the four **doc version strings** must
-  match (`docs/SYSTEM_DESIGN_AND_ARCHITECTURE.md` via `**System Version:**`, and
-  both `docs/USER_AND_OPERATOR_MANUAL.md` and their `docs/with-images/` mirrors).
+  contain a `## [<version>]` section; and these files must declare the same
+  version: `docs/SYSTEM_DESIGN_AND_ARCHITECTURE.md`,
+  `docs/USER_AND_OPERATOR_MANUAL.md`, `docs/PRESENTER_RUNBOOK.md`,
+  `docs/presentation/index.html`, `docs/presentation/deck/slides/cover.html` and
+  the `skills/kanban/SKILL.md` frontmatter.
 - **`scripts/check-version-bump.sh`** (CI, before install) — fails if user-visible
   source changed since the base branch but the version was not bumped. Docs/tests
   are excluded.
@@ -562,9 +614,12 @@ that must be tracked.
 Railway environment keys (names only; values live in the dashboard). The full
 `KANBAN_ASK_*` set:
 
-`KANBAN_ASK_OPENROUTER_API_KEY`, `KANBAN_ASK_PASSWORD`, `KANBAN_ASK_MODEL`,
+`KANBAN_ASK_PASSWORD`, `KANBAN_ASK_PROVIDER`, `KANBAN_ASK_OPENROUTER_API_KEY`,
+`KANBAN_ASK_OLLAMA_HOST`, `KANBAN_ASK_OLLAMA_AUTH_HEADER`, `KANBAN_ASK_MODEL`,
 `KANBAN_ASK_DAILY_CAP`, `KANBAN_ASK_PER_IP_PER_HOUR`, `KANBAN_ASK_TIMEOUT_MS`,
-`KANBAN_ASK_MAX_PROMPT_TOKENS`, `KANBAN_ASK_MAX_OUTPUT_TOKENS`.
+`KANBAN_ASK_MAX_PROMPT_TOKENS`, `KANBAN_ASK_MAX_OUTPUT_TOKENS`,
+`KANBAN_ASK_INCLUDE_LOGS`, `KANBAN_ASK_SNAPSHOT_PROJECTS`,
+`KANBAN_ASK_GITHUB_TOKEN`.
 
 Plus the auth/storage/deploy keys the board needs in production, e.g.
 `KANBAN_AUTH_TOKEN`, `KANBAN_ADMIN_TOKEN`, `KANBAN_PROJECT_TOKENS`,
@@ -577,12 +632,13 @@ Plus the auth/storage/deploy keys the board needs in production, e.g.
 
 ## 13. Current state & next steps
 
-**Current release: `3.10.1`**, CI green on Node 20 and 22, tag `v3.10.0` pending merge + push (branch `rev/security-hardening`).
-Tags `v3.5.0` … `v3.9.6` pushed; `v3.10.0` waits on the merge of the deep-review hardening branch. Railway redeploys from `main` once CI
-passes, so `/api/health` is the check for what the board is actually running —
-and since v3.9.5 its `deploy_drift` block answers that question without a
-human comparing two version strings (a Railway service with `checkSuites: true`
-**skips** a deploy when CI is red and keeps serving the previous build).
+**Current release: `3.29.4`** (2026-12-22), merged to `main`, tagged `v3.29.4`
+and published as a GitHub Release, with CI green on `main`. Railway redeploys
+from `main` once CI passes, so `/api/health` is the check for what the board is
+actually running — and since v3.9.5 its `deploy_drift` block answers that
+question without a human comparing two version strings (a Railway service with
+`checkSuites: true` **skips** a deploy when CI is red and keeps serving the
+previous build).
 
 ### The arc of this run, in one line each
 
@@ -602,7 +658,7 @@ human comparing two version strings (a Railway service with `checkSuites: true`
 | `3.7.2` | Ask answer UI: scrollable answer window & uncapped output tokens for local Ollama. |
 | `3.7.3` | Ask configuration prose corrected where it still implied the OpenRouter key was mandatory; presenter runbook, shareable page and slide deck added. |
 | `3.8.0` | **Credential-bound roles** (ADR-005): a role now comes from the credential, not a self-declared header. Plus the solo-run severity dots on the board. |
-| `3.8.3` | About field guide chapter for solo-run marks; landing screenshots recaptured; storefront README. |
+| `3.8.1`–`3.8.3` | About field guide chapter for solo-run marks; landing screenshots recaptured; storefront README; ADR-006 recorded. |
 | `3.9.0` | **`role_crossing` audit signal** (ADR-006) — off by default, opt in per deployment with `KANBAN_ROLE_CROSSING_AUDIT`. |
 | `3.9.1` | Card header overflow with a milestone chip: chips moved to a wrapping footer meta row (Option C). |
 | `3.9.2` | `KANBAN_ASK_PASSWORD` documented as a board-wide **owner** credential (closes #114); new optional `KANBAN_ASK_SNAPSHOT_PROJECTS` allow-list; the snapshot is delimited as data. |
@@ -612,7 +668,35 @@ human comparing two version strings (a Railway service with `checkSuites: true`
 | `3.9.6` | **Hollow severity mark** for cards filed straight into DONE (`severityPresentation`). |
 | `3.10.0` | **Deep-review hardening release** — the full five-reviewer audit: P0 trash-restore persistence, full per-token read isolation on every endpoint and stream, next-claim sweep guard, stream-ticket scope binding, claim/heartbeat holder binding, reaper SAFE for READY_TO_SHIP and fixed for READY-with-owner leases, heartbeat renewals no longer bump CAS, assign refreshes progress, archived blockers never wedged, client SSE re-mints tickets + primes on the stream + composite task identity + 'deleted' kind, deploy-drift transition memory, Ask budget enforcement, webhook delivery serialization + status surfacing, audit rotation + settings audit, sink-first JSON persistence, notifier defaults. |
 | `3.10.1` | **Ask release-history retrieval** (CHANGELOG/HANDOVER in the corpus; "what changed recently" answers from the release notes) + the permanent Cloudflare tunnel script. |
-| `current` | Persistent Tailscale Funnel public ingress with macOS `launchd` token gateway for zero-network-exposure Ollama hosting. |
+| `3.10.2`–`3.10.5` | Ask answers history questions from the top of the release notes and recent commits; About figure for the two Ask providers. |
+| `3.11.0`–`3.11.2` | Ask reads a **named card** (record, logs, comments) and board metadata, with redaction on by default; prompt budget 6000 → 24000. |
+| `3.12.0` | Ask retrieves source from a **dynamic index** of the code instead of a curated file list. |
+| `3.12.1`–`3.12.4` | Board health check: agent identity taken from the credential, scoped archive and trash, session challenges, batched lease renewals, security headers and CSP, compression. |
+| `3.12.5` | `store.js` and the About page split into modules; `version.js` and `logger.js`. |
+| `3.12.6` | `Idempotency-Key` on task creation; webhook retries and dead-letter ring. |
+| `3.12.7` | Deploy drift compares by semver, with a tags fallback. |
+| `3.12.8`–`3.12.10` | Credentials may bind `agent_id`; `AGENTS.md` becomes the canonical guide; token-type and journal-load fixes. |
+| `3.13.0` | Hardening: failed-login throttling on by default, same-project dependencies only, SSE limits and keepalive, Node 20.3 minimum. |
+| `3.14.0`–`3.14.1` | Session handshake needs a challenge; destructive operations need the admin credential; journal generations. |
+| `3.15.0` | `KANBAN_TRUST_PROXY` is opt-in; stateless session challenges; capped stream tickets. |
+| `3.16.0`–`3.16.4` | **JSON journal on by default**; conflicting project channels get `400`; compressed event stream; favicon; dated audit allowlist. |
+| `3.17.0`–`3.17.2` | **Daily Telegram backup**; filters move into the desktop header. |
+| `3.18.0`–`3.18.2` | **Master password** for card details; stream tickets keep their credential's scope; task-sheet write forms hidden. |
+| `3.19.0`–`3.19.1` | Bug reports go to Telegram instead of GitHub. |
+| `3.20.0` | Separate, longer stall window for `IN_REVIEW` and `VALIDATION`. |
+| `3.21.0`–`3.21.1` | **Lease custody follows the stage** (#131); browser claim-coordinator fixes. |
+| `3.22.0`–`3.22.1` | **Harness attribution**: `X-Agent-Harness`, `stage_harnesses`, `last_actor`. |
+| `3.23.0`–`3.23.3` | Event-driven deploy-drift workflow, then fixes to it and to the browser claim coordinator. |
+| `3.24.0` | A demotion into `READY` always releases owner and lease. |
+| `3.25.0`–`3.25.1` | `stall_deadline_at` / `stall_window_ms`, the `stall_warning` event and the card countdown. |
+| `3.26.0` | Quieter metadata type; one visible keyboard focus ring. |
+| `3.27.0` | `lease_warning` event and the `agent-watch` helper. |
+| `3.28.0` | Strong red reserved for trouble; Blocked and Done stage icons. |
+| `3.29.0` | **Declared waits** (`wait`, `KANBAN_MAX_WAIT_MS`), `agent-watch --keepalive` and reconnect. |
+| `3.29.1` | A lapsed lease is never renewed; `claim_id` and `expected_claim_id`. |
+| `3.29.2` | Regression tests for `agent-watch` reconnect. |
+| `3.29.3` | Board search also matches the project name. |
+| `3.29.4` | Documentation only: every document brought in line with the shipped code, redundant copies removed. |
 
 ### The one worth reading twice
 
@@ -620,7 +704,7 @@ human comparing two version strings (a Railway service with `checkSuites: true`
 **never worked in production since v3.4.0**, and the symptom was a generic
 "temporarily unavailable". Four hypotheses were eliminated with evidence before
 the cause was found — retired model (no, still listed), over-long prompt (no,
-131072-token context vs a 6000 budget), placeholder key (no, boot shape check
+131072-token context vs the 6000 budget of the time), placeholder key (no, boot shape check
 clean), whitespace or quotes corrupting the header (no, tested all five
 variants against the real endpoint). Railway's flow logs showed an empty DNS
 stream and zero egress, which *looked* like a network fault and was in fact a
@@ -635,23 +719,17 @@ the real `Headers` and `Request` constructors — verified to fail on the em das
 
 ### Open
 
-1. **#114 — Ask bypasses project isolation.** `gatherSnapshot()` calls
-   `store.getTasks()` unscoped, so the assistant sees **12** projects with
-   counts and recent card titles, while an anonymous caller sees **0** and a
-   project-scoped token sees **1**. It bypasses the v3.3.0 isolation model on
-   the one surface that takes no board token. **Filed, not fixed — it needs an
-   owner decision**, because the sensible fix removes a capability the owner is
-   actively using. Four options are on the issue; the allow-list
-   (`KANBAN_ASK_SNAPSHOT_PROJECTS`, fail-closed) is the most consistent with
-   how everything else here is gated.
-2. **Model choice.** `openai/gpt-oss-20b` still makes arithmetic and
-   consistency mistakes on a wide table even with the 3.6.4 guardrails.
-   `openai/gpt-oss-120b` is on the same account — a one-variable change to
-   `KANBAN_ASK_MODEL`. Not made unilaterally: it changes cost per answer.
-3. **Ask has still never been exercised end to end against a *failing*
-   upstream.** Every 4xx/5xx path is covered by tests with an injected fetch,
-   but the real key, the credit balance and the model have only now started
-   round-tripping. A second, independent problem could still surface.
+No GitHub issues are open as of 2026-12-22. (#114, the Ask snapshot scope, was
+closed in v3.9.2: the whole-board default is an owner decision and
+`KANBAN_ASK_SNAPSHOT_PROJECTS` narrows it.) Two notes from the v3.6.4 handover
+are not tracked as issues:
+
+1. **Ask model choice.** The default is still `openai/gpt-oss-20b`, which made
+   arithmetic and consistency mistakes on a wide table. `KANBAN_ASK_MODEL`
+   changes it, and changes the cost per answer.
+2. **Ask against a failing upstream.** Every 4xx/5xx path is covered by tests
+   with an injected fetch. Whether one has been exercised against the real
+   provider since is **(uncertain)**.
 
 Deferred ideas are parked in [`docs/decisions/`](decisions/) — see
 [ADR-006](decisions/ADR-006-role-crossing-audit-toggle.md) (a per-deployment
@@ -670,8 +748,8 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
   `server/data`.
 - **`aboutContent.ts` trust counts must be bumped whenever a test is added.**
   `client/src/lib/about.test.mjs` counts the real suite sizes from the files and
-  fails if `TRUST_METRICS` drifts. As of v3.9.5 it declares `695` server / `301`
-  client, and the About hero and numbers strip read those values from the
+  fails if `TRUST_METRICS` drifts. As of v3.29.4 it declares `1482` server / `476`
+  client (declarations in the files, so lower than the server runner's 1542), and the About hero and numbers strip read those values from the
   constant rather than repeating them in JSX.
 - **The reaper returns cards to `READY`, but some comments/changelog wording still
   says `BACKLOG`.** `reclaimTaskInner`, `unlockTaskInner`, `reclaimTask` and
@@ -686,10 +764,10 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
   gitignored as of v3.5.0; before that it was merely untracked, one `git add -A`
   away from publishing local board state. Production uses `/data` on the mounted
   volume.
-- **`KANBAN_ASK_MAX_PROMPT_TOKENS` is 6000** — reconciled in v3.5.0 across the
-  code fallback (`routes/ask.js`), `.env.example`, `docs/CONFIGURATION.md` and
-  the About environment table. It was raised from 2000 because the prompt now
-  carries retrieved source. `kanban.config.test.js` fails if a `KANBAN_*` var
+- **`KANBAN_ASK_MAX_PROMPT_TOKENS` defaults to 24000** (6000 before v3.11.0) and
+  is ignored for a local Ollama. The code fallback is `DEFAULT_MAX_PROMPT_TOKENS`
+  in `askKnowledge.js`; `.env.example`, `docs/CONFIGURATION.md` and the About
+  environment table repeat it. `kanban.config.test.js` fails if a `KANBAN_*` var
   lacks a `DESCRIPTIONS` entry or an `.env.example` line, so change all four.
 - **`HOST` may arrive bracketed** (Railway injects `HOST=[::]`). `resolveHost()`
   strips the brackets; passing `[::]` through otherwise fails DNS with `ENOTFOUND`
@@ -700,7 +778,7 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 - **A long-lived response blocks `server.close()`.** `GET /api/events` holds a
   response open for the life of a browser tab, and `close()` waits for every
   open connection, so shutdown has to END those streams first or the callback
-  never fires. `server.js` keeps an `openSseStreams` set purely for this;
+  never fires. `server.js` keeps an `openSseStreams` map of them;
   `drainSseStreams()` is called before `close()` on SIGTERM/SIGINT. A plain
   counter cannot do it — you need the response objects. Any future endpoint
   that holds a connection open must register the same way.
@@ -709,4 +787,4 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 
 ---
 
-*Handover by _[maintainer]_ · 2026-10-17.*
+*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-22 for v3.29.4.*

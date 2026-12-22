@@ -414,9 +414,10 @@ body {
   /* Editorial reading setting, matched to the field guides this page is
      benchmarked against (token-tv / stack-field-guide `guide.css`): IBM Plex
      Sans at a 16.5px base on a 1.6 rhythm. Scoped here, so the board, the
-     portfolio and every dialog keep the DESIGN.md §9 system stack. The 700
+     portfolio and every dialog keep the DESIGN.md §3 system stack. The 700
      weight is what carries the hero and the chapter heads — Instrument Serif
-     has no bold face, which is why it is used only for italic accents. */
+     has no bold face, which is why it is kept to the hero's italic accents and
+     the regular-weight back-matter headings. */
   font-family: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Helvetica,
     Arial, sans-serif;
   font-size: 16.5px;

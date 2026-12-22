@@ -19,28 +19,40 @@ structure, and operational colour used only to encode state.
 
 1. **Depth from hairlines, never shadows.** Structure is drawn with 1px borders
    in `border-line`. Shadows and heavy gradients are banned (see §12). The only
-   gradients in the codebase are the two edge-fade overlays on the board, which
-   hint at off-screen columns.
+   gradients in the codebase are in the About view's CSS: the 1px drafting-grid
+   lines behind the page, and the mask that fades the end of its chapter strip.
 2. **Warm paper, not white.** The light theme is a cream page (`--bg #f6f2e8`),
    chosen to cut glare; surfaces sit barely above it (`--surface #fdfbf5`).
 3. **Form *and* colour.** Status is never signalled by hue alone. Every status
-   carries a left severity stripe, a text label, and (for review/running) a
-   glyph. See §6.
+   carries a left severity stripe and a text label, and review, running, blocked
+   and done add a glyph or icon. See §6.
 4. **Colour is operational, not decorative.** The accent tokens exist to
    describe task state and nothing else. There is no brand colour used for
    ornament.
-5. **Identifiers are monospaced.** Ids, counts, metrics, and timestamps use the
-   mono stack with `tabular-nums` so digits do not jitter and columns align.
-6. **Square corners.** The UI is rectilinear; no rounded surfaces.
+5. **Structure is monospaced, description is sans.** Task ids, stage names,
+   counts, metrics and timestamps use the mono stack, with `tabular-nums` on
+   digits so they do not jitter and columns align. Descriptive metadata (agent
+   names, project, milestone, harness) is sentence-case sans. See §3.
+6. **Square corners.** The UI is rectilinear; no rounded surfaces. The few
+   exceptions are listed in §4.
 
 ---
 
 ## 2. Color System
 
 Tokens are CSS custom properties declared once per theme in
-`client/src/index.css` and mapped to Tailwind utilities in
-`client/tailwind.config.js`. Components reference the **utility**, never a raw
-hex.
+`client/src/index.css` and mapped to Tailwind v4 utilities by the `@theme` block
+at the top of the same file (`--color-<name>: var(--<name>)`). There is no
+`tailwind.config.js`. Components reference the **utility**, never a raw hex.
+
+Shipped exceptions, all fixed colours that do not follow the theme:
+
+- the ownership dot fills, `SEVERITY_COLORS` in `lib/ownership.ts` (§6.5), and
+  the letter ink on the filter bubbles, `SEVERITY_CUE_INK` in `BoardFilters.tsx`;
+- the OpenRouter route in the About page's Ask figure (`about/Ask.tsx`):
+  `#38bdf8` in its SVG, plus stock `sky-500` / `amber-500` utilities;
+- the `bg-black/40` (`/60` in dark) scrims behind the sheets and the rail drawer,
+  and the black/white play overlay in `about/VideoShowcase.tsx`.
 
 ### 2.1 Neutral / surface tokens
 
@@ -66,27 +78,31 @@ the global document scrollbar stays a faint `--line` hairline. See §7.3.
 
 ### 2.3 Operational tokens
 
-Each pair is `--<name>` (foreground) + `--<name>-bg` (tint). Contrast figures are
-the CSS comments' own measurements.
+Each pair is `--<name>` (foreground) + `--<name>-bg` (tint). The light contrast
+figures below are measured on `--surface`; see §11 for the tints.
 
 | Token | Utility pair | Light fg | Light bg | Dark fg | Dark bg | Meaning |
 |---|---|---|---|---|---|---|
-| `--up` / `--up-bg` | `text-up` / `bg-up-bg` | `#346538` | `#e8efe2` | `#3dd6a8` | `rgba(61,214,168,.16)` | Healthy / passing |
-| `--down` / `--down-bg` | `text-down` / `bg-down-bg` | `#9f2f2d` | `#f9e7e3` | `#ff7a55` | `rgba(255,122,85,.18)` | Failing / bad |
-| `--pass` | alias of `--up` | — | — | — | — | Passing checks |
-| `--fail` | alias of `--down` | — | — | — | — | Failed checks |
+| `--up` / `--up-bg` | none; use `pass` | `#346538` | `#e8efe2` | `#3dd6a8` | `rgba(61,214,168,.16)` | Healthy / passing (source values) |
+| `--down` / `--down-bg` | none; use `fail` | `#9f2f2d` | `#f9e7e3` | `#ff7a55` | `rgba(255,122,85,.18)` | Trouble (source values) |
+| `--pass` / `--pass-bg` | `text-pass` / `bg-pass-bg` | alias of `--up` | alias | alias | alias | Passing, ready to ship, done |
+| `--fail` / `--fail-bg` | `text-fail` / `bg-fail-bg` | alias of `--down` | alias | alias | alias | Exceptions only: blocked, stalled, errors |
 | `--warn` / `--warn-bg` | `text-warn` / `bg-warn-bg` | `#8A6A12` | `#f6efdc` | `#f2c14e` | `rgba(242,193,78,.16)` | Attention (4.89:1 light) |
-| `--block` / `--block-bg` | `text-block` / `bg-block-bg` | `#4A4D52` | `#ece7db` | `#9ba6b8` | `rgba(155,166,184,.14)` | Stalled — grey, deliberately *not* bad (8.20:1 light) |
+| `--prio` / `--prio-bg` | `text-prio` / `bg-prio-bg` | `#94500f` | `#f8ecdc` | `#f59a3f` | `rgba(245,154,63,.16)` | High priority: burnt ochre (5.95:1 light, 7.13:1 dark) |
+| `--block` / `--block-bg` | `text-block` / `bg-block-bg` | `#4A4D52` | `#ece7db` | `#9ba6b8` | `rgba(155,166,184,.14)` | Neutral slate: the `PLANNING` stripe and column accent (8.20:1 light) |
 | `--live` / `--live-bg` | `text-live` / `bg-live-bg` | `#1F5673` | `#e4ecf0` | `#6aa8ff` | `rgba(106,168,255,.12)` | Running now (7.69:1 light) |
 | `--test` / `--test-bg` | `text-test` / `bg-test-bg` | `#6B4E9B` | `#ece5f5` | `#b38cff` | `rgba(179,140,255,.16)` | Verification stage — violet (6.4:1 light) |
 
 Notes:
 
 - `--pass`/`--pass-bg` and `--fail`/`--fail-bg` are **aliases**: `--pass: var(--up)`,
-  `--fail: var(--down)`. Change the up/down pair and pass/fail follow.
-- `--block` is intentionally a neutral slate: a blocked card is *stalled*, which
-  is not the same as a failing one (which uses `--fail`). The two must stay
-  visually distinct.
+  `--fail: var(--down)`. Change the up/down pair and pass/fail follow. `@theme`
+  maps only the aliases, so `text-up` or `bg-down-bg` would generate no CSS.
+- **Strong red means trouble, never importance** (v3.28.0). `--fail` is reserved
+  for exceptions, and `BLOCKED` is one of them. High priority is importance, so
+  it has its own warm token, `--prio`. `designHybrid.test.mjs` pins the split.
+- Despite its name, `--block` does not style the `BLOCKED` status. It is a
+  neutral slate, also offered as the "Slate" column colour (§7.2).
 - `--test` (violet) exists specifically to separate "in verification" from "in
   progress" (`--live`, blue).
 
@@ -96,8 +112,9 @@ Notes:
   native controls — notably the `<select>` option popup — match the page.
 - There is deliberately **no `prefers-color-scheme` media block**. Such a block
   would re-apply dark tokens under `:root` regardless of the `.dark` class,
-  making a user's explicit "light" choice invisible. The OS preference is
-  consulted exactly once, in JS (`lib/theme.ts`), then folded into one class.
+  making a user's explicit "light" choice invisible. The OS preference is read
+  only in JS (`lib/theme.ts`, mirrored by the pre-paint script in
+  `client/index.html`), then folded into one class.
 - The dark palette is a midnight-navy blueprint adopted from the Stack Field
   Guide (https://stack-field-guide.riazrahaman.com/#map): deep navy canvas,
   elevated navy card surface, crisp slate-blue borders, ice-white text, and
@@ -107,8 +124,9 @@ Notes:
 
 ## 3. Typography
 
-Three stacks, declared in `client/tailwind.config.js` and mirrored in
-`client/src/index.css`.
+Three stacks, declared as `--font-sans`, `--font-serif` and `--font-mono` in the
+`@theme` block of `client/src/index.css` and repeated in that file's `body`,
+`.font-serif` and `.font-mono` rules.
 
 | Role | Utility | Stack |
 |---|---|---|
@@ -118,20 +136,30 @@ Three stacks, declared in `client/tailwind.config.js` and mirrored in
 
 Rules:
 
-- The page title in the header is the only serif display element
-  (`whitespace-nowrap font-serif text-base font-normal tracking-tight sm:text-lg`).
-- **Mono + `tabular-nums`** is mandatory for anything numeric or machine-owned:
-  task ids, agent ids, counts, metrics, timestamps, project slugs. `.tabular-nums`
-  is defined in `index.css` (`font-variant-numeric: tabular-nums`).
+- **Serif is rare.** On the board it appears in three places: the page title
+  (`whitespace-nowrap font-serif text-base font-normal tracking-tight sm:text-lg`),
+  the italic "i" of the header help button (`HeaderHelp.tsx`), and the heading of
+  the bug-report sheet (`BugReportDialog.tsx`, `font-serif text-lg`). About uses
+  it too, as described below.
+- **Mono is for structure**: task ids, stage names, counts, metrics, timestamps,
+  labels and buttons. Digits add `tabular-nums`, defined in `index.css`
+  (`font-variant-numeric: tabular-nums`).
+- **Sentence-case sans is for description** (v3.26.0): agent names, project,
+  milestone, estimate, harness, and the stall, wait and reclaim chips on cards,
+  in the task sheet and in the rail. The recipe is
+  `font-sans text-[11px] leading-4`, with no uppercase and no tracking. The
+  filter search box and selects are `font-sans text-[11px]` too.
 - **Micro-scale** is monospaced and uppercase with wide tracking. The canonical
   pattern is `font-mono text-[10px] uppercase tracking-[0.12em]` (badges) and
-  `tracking-[0.14em]` (section headers). Sub-labels use `text-[9px]`; meta rows
-  `text-[11px]`.
+  `tracking-[0.14em]` (section headers). Sub-labels use `text-[9px]`; mono
+  buttons and controls `text-[11px]`.
 - `Inter` and `Roboto` are banned outright (§12).
 - **One scoped exception (v3.5.0): the About / Field Guide view.** `.about-view`
-  in `index.css` sets `IBM Plex Sans` at a 16.5px base on a 1.6 rhythm, and the
-  guide's headings are **bold sans with `font-serif` reserved for the italic
-  accent words**. That page is a long-form editorial document benchmarked
+  in `index.css` sets `IBM Plex Sans` at a 16.5px base on a 1.6 rhythm. The hero
+  and the chapter headings are **bold sans, with `font-serif` for the hero's
+  italic accent words**; the back matter (Reference & plates, the orchestrator
+  skill, the closing call) sets its headings in regular, non-italic `font-serif`.
+  That page is a long-form editorial document benchmarked
   against the field guides it is modelled on, and it needs a 700 display weight
   the system stack has no dependable access to — Instrument Serif ships no bold
   face, so headings set in it read light rather than authoritative. The
@@ -150,15 +178,21 @@ Rules:
 | Hairline | `border border-line` (1px) is the default for every surface |
 | Column accent | `border-t-2 border-t-<token>` — the one 2px top rule (§7.2) |
 | Severity stripe | `border-l-[3px]` on cards and status badges (§6.2) |
-| High-priority edge | `border-r-2 border-r-fail` on the card's right edge only |
+| High-priority edge | `border-r-2 border-r-prio` on the card's right edge only |
 | Card padding | `p-3` |
 | Column width | `w-[85vw]` on phones, `md:w-72` (18rem) from `md` up |
-| Column gap | `gap-4` (1rem); board padding `p-4` |
-| Corners | Always square — no border radius utilities anywhere |
+| Column gap | `gap-4` (1rem); board padding `p-2 sm:p-4` |
+| Corners | Square, with the exceptions below |
 | Board pitch | `COLUMN_STEP = 304` px (288px column + 16px gap) for programmatic paging |
 
-Stacked surfaces use low-alpha fills (`bg-surface/40`, `bg-surface/70`) rather
-than a border to nest, keeping the hairline budget low.
+Rounded exceptions: the ownership dot and the severity filter bubbles are
+circles (`rounded-[50%]`), the dot's tooltip box is `rounded`, and three inline
+SVGs round some of their rects with `rx` (the brand mark, the architecture
+diagram and one icon in the Ask figure). Do not add more.
+
+Stacked surfaces use a low-alpha fill (`bg-surface/40` on columns, the rail and
+the inline filter bar) rather than a border to nest, keeping the hairline budget
+low.
 
 ---
 
@@ -212,11 +246,15 @@ than a border to nest, keeping the hairline budget low.
   `h-screen` stays `100dvh` for `fixed` panels (TaskSheet's drawer) so their
   pinned footers stay in the visible area; top-0 sheets pad
   `env(safe-area-inset-top)`.
-- The header is the only place the display serif appears; every control in it is
-  mono, uppercase, `text-[11px]`, and hairline-bordered
-  (`border border-line bg-surface px-2.5 py-1.5 … hover:bg-muted-bg`).
-- The live-connection dot is a `h-2 w-2 bg-live animate-pulse` square (no
-  radius), `aria-label="Live connection"`.
+- Header buttons are mono, uppercase, `text-[11px]`, and hairline-bordered
+  (`border border-line bg-surface px-2.5 py-1.5 … hover:bg-muted-bg`). The
+  project picker and the agent-id and token fields are mono but not uppercase,
+  because they show values. The board filters are sans (§7.9).
+- The live-connection signal is the brand mark (`components/BrandMark.tsx`,
+  v3.17.0): an inline SVG of the favicon in theme tokens, `h-7 w-7`,
+  `role="img"`, `aria-label="Live connection"`. Its blue centre card pulses
+  (`animate-pulse motion-reduce:animate-none`). Keep its geometry in step with
+  `client/public/favicon.svg`.
 - There is no app-wide footer. A v2.16.3 slim footer link (`AppFooter.tsx`)
   that existed as a third Report-a-bug entry point was removed in v2.17.0
   once the feature got a direct header icon (§7.7) — see that section for
@@ -253,12 +291,12 @@ Every status maps to a **left stripe** and a **badge tint** (`STATUS_STYLES`):
 | `IN_REVIEW` | `border-l-warn` | `bg-warn-bg text-warn` | amber |
 | `IN_PROGRESS` | `border-l-live` | `bg-live-bg text-live` | blue |
 | `PLANNING` | `border-l-block` | `bg-muted-bg text-muted` | slate stripe |
-| `BLOCKED` | `border-l-block` | `bg-block-bg text-block` | slate |
+| `BLOCKED` | `border-l-fail` | `bg-fail-bg text-fail` | red |
 | `BACKLOG`, `READY` | `border-l-line` | `bg-muted-bg text-muted` | hairline |
 | `UNKNOWN` | `border-l-line` | `bg-muted-bg text-muted` | hairline |
 
 `StatusBadge` renders it as
-`inline-flex items-center border-l-[3px] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em]`,
+`inline-flex items-center gap-1 border-l-[3px] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em]`,
 with an `aria-label="Status: <NORMALIZED>"`.
 
 **Glyphs** (form encoding, so colour is never the only signal):
@@ -266,7 +304,13 @@ with an `aria-label="Status: <NORMALIZED>"`.
 | Glyph | Appears on | Meaning |
 |---|---|---|
 | `▲ ` | `IN_REVIEW` badge | awaiting review |
-| `• ` | `PLANNING`, `IN_PROGRESS`, `VALIDATION` badge (and the legacy aliases) | actively running |
+| `• ` | `PLANNING`, `IN_PROGRESS`, `VALIDATION` badge | actively running |
+| stop octagon | `BLOCKED` badge and column header | halted |
+| check | `DONE` badge and column header | finished |
+
+The last two are `components/StageIcon.tsx` (v3.28.0): a 10px stroke-only inline
+SVG in `currentColor`, `aria-hidden`, always beside the text label. No other
+stage gets an icon; `designHybrid.test.mjs` pins that.
 
 ### 6.3 Priority
 
@@ -277,9 +321,12 @@ unmapped priority falls back to `medium` so a render can never throw.
 
 | Priority | Badge class | Card edge |
 |---|---|---|
-| `high` | `bg-fail-bg text-fail border-fail/40 font-semibold` | `border-r-2 border-r-fail` |
-| `medium` | `bg-warn-bg text-warn border-warn/40` | — |
+| `high` | `bg-prio-bg text-prio border-prio/50 font-semibold` | `border-r-2 border-r-prio` |
+| `medium` | `bg-muted-bg text-ink border-line` | — |
 | `low` | `bg-muted-bg text-muted border-line` | — |
+
+High is the only warm priority. The card and the task sheet read the same
+`PRIORITY_BADGE` map.
 
 ### 6.4 Card metadata glyphs
 
@@ -288,19 +335,37 @@ unmapped priority falls back to `medium` so a render can never throw.
 | `◇` | milestone | `border-live bg-live-bg text-live` |
 | `⚡` | estimate / points / size | `border-line bg-muted-bg text-muted` |
 
+### 6.5 Ownership dot (`components/SeverityDot.tsx`, `lib/ownership.ts`)
+
+An 11px circle, last in the card's header row, that shows whether different
+agents covered the card's active stages (`PLANNING` to `DONE`). It is derived
+from `stage_owners`:
+
+| Mark | Fill | Rule |
+|---|---|---|
+| green | `#3fa46a` | two or more agents across the recorded stages |
+| amber | `#e8a13a` | one agent held 2-3 stages |
+| red | `#d4554f` | one agent held 4 or more stages |
+| hollow | `border-muted`, no fill | a `DONE` card with at most one recorded stage |
+| no mark | — | any other card with at most one recorded stage |
+
+The dot is focusable, and its `aria-label` and tooltip give the full reason.
+The matching board filter is in §7.9.
+
 ---
 
 ## 7. Component Vocabulary
 
 ### 7.1 Task card (`components/TaskCard.tsx`)
 
-`group cursor-pointer border border-line bg-surface p-3 transition-colors hover:bg-muted-bg/50 border-l-[3px] <stripe>`
-(plus `border-r-2 border-r-fail` when high priority).
+`group border border-line bg-surface p-3 transition-colors focus-visible:-outline-offset-2 cursor-pointer hover:bg-muted-bg/50 border-l-[3px] <stripe>`
+(plus `border-r-2 border-r-prio` when high priority). The card is a
+`role="button"`: focusable, and Enter or Space opens it.
 
-- Header row: id (`min-w-0 flex-1 truncate font-mono text-xs tabular-nums tracking-wider`,
-  full value in `title`) then a badge group pinned to the right. On phones the
-  badge group takes its own full-width line (`w-full sm:w-auto`) so the id owns
-  the row.
+- Header row: id (`min-w-[4ch] flex-1 truncate font-mono text-xs tabular-nums tracking-wider`,
+  full value in `title`), then the priority and status badges in one
+  `flex shrink-0` group, then the ownership dot (§6.5). The row is inline at
+  every width. Nothing else goes here: long chips used to squeeze the id away.
 - Title: `text-sm font-medium leading-snug text-ink break-words`; display-only (no
   inline editing). On a real iPhone this rendered visibly larger than the
   `text-[10px]`/`text-[11px]` mono badges beside it despite both being fixed
@@ -308,13 +373,39 @@ unmapped priority falls back to `medium` so a render can never throw.
   narrow columns independently of any explicit `text-*` class. Fixed
   globally (v3.2.3) via `text-size-adjust: 100%` in `index.css`, not by
   resizing the title itself.
-- Footer: `border-t border-line/60 pt-2`, assigned agent in mono (`unassigned` is
-  `text-muted/60 italic`), issues chip in `bg-warn-bg text-warn`.
-- Memoised by `id + version` (a version bump is a content change).
+- Footer: `border-t border-line/60 pt-2`, one wrapping row. It starts with the
+  assigned agent in `font-sans text-ink` (`unassigned` is full-strength
+  `text-muted italic`; a `/60` tint failed AA), followed by these chips, each
+  shown only when it applies:
+
+| Chip | Shows | Class |
+|---|---|---|
+| Stall countdown (v3.25.0) | `stalls in 12m`, then `stalled`, on `IN_PROGRESS` / `PLANNING` | `border-line bg-surface text-muted`; `warn` in the last 20% of the window; `fail` once passed |
+| Wait (v3.29.0) | `waiting: CI · until 14:05` while a declared wait is in the future | `border-line bg-surface text-muted` |
+| Reclaim badge (v3.25.0) | `reclaimed ×N` | `border-warn bg-warn-bg text-warn` |
+| Project | project name, on the all-projects board only | `border-line bg-muted-bg text-muted` |
+| Harness (v3.22.0) | `codex · builder`, from `last_actor` | `border-line bg-surface text-ink` |
+| Milestone, estimate | see §6.4 | see §6.4 |
+| Issues | `2 issues` | `border-line bg-warn-bg text-warn` |
+
+- Text that can run long (project, harness, milestone, wait) is
+  `max-w-full min-w-0 truncate`, so it ellipsises inside the card.
+- The stall and wait chips read one shared 30-second clock (`lib/useNow.ts`), so
+  the countdown never re-renders the whole card. Labels and thresholds are pure
+  functions in `lib/stall.ts`; the harness label is in `lib/harness.ts`.
+- Below the footer, stage owners sit on one truncated line,
+  `font-mono text-[10px] text-muted`.
+- **Locked card** (v3.18.0, `lib/detailLock.ts`): when the server withholds
+  details (`details_locked: true`), the card does not open. It uses
+  `cursor-default`, `aria-disabled`, and the tooltip and `aria-description`
+  "Enter the master password to view details". It stays focusable so that state
+  is announced.
+- Memoised by `id + version` (a version bump is a content change), plus
+  `details_locked`, `showProject` and the `onOpen` handler.
 
 ### 7.2 Column (`components/Column.tsx`, `components/Board.tsx`)
 
-`flex w-[85vw] shrink-0 snap-start flex-col border border-line bg-surface/40 md:w-72 <topAccent>`
+`kanban-column flex h-full w-[85vw] shrink-0 snap-start flex-col border border-line bg-surface/40 md:w-72 <topAccent>`
 
 - Top accent: `border-t-2 border-t-<token>`. The stock map (`COLUMN_ACCENTS`) is
   `BACKLOG muted/40 · READY line · PLANNING block · IN_PROGRESS live · IN_REVIEW warn ·
@@ -324,22 +415,28 @@ unmapped priority falls back to `medium` so a render can never throw.
   eight selectable tokens are `muted · live · warn · test · fail · pass · block ·
   line`, each with a **literal** Tailwind class (the JIT scanner requires literal
   strings — never interpolate a border class).
-- Header: optional step chip (`01`…`04`, mono `text-[10px]`), title
+- Header: optional step chip (`01`…`08`, mono `text-[10px]`), the stage icon on
+  Blocked and Done (§6.2), title
   (`font-mono text-xs font-semibold uppercase tracking-wider`), and a count chip
   that turns `bg-fail-bg text-fail border-fail/40 font-bold` when a BLOCKED
   column is non-empty.
 - `DONE` columns render at `opacity-70`.
-- The 8 board columns are ordered: Backlog, Building, In Review, In Test,
-  Blocked, Done, Unknown, Issues.
+- The columns, from `COLUMNS` in `board-model.js`, are ordered: Backlog, Ready,
+  Planning, In Progress, In Review, Validation, Ready to Ship, Done, Blocked,
+  Unknown, Issues. The first eight carry step chips. Unknown shows only when it
+  has cards. Issues repeats every card that has open issues.
 
 ### 7.3 Board scroll (`components/Board.tsx`)
 
-`board-scroll flex h-full w-full snap-x scroll-pl-4 gap-4 overflow-x-auto p-4`.
+`board-scroll flex h-full w-full snap-x snap-proximity scroll-pl-4 gap-4 overflow-x-auto p-2 sm:p-4 overscroll-x-contain`.
 
 - `.board-scroll` gives it a visible 12px scrollbar plus a `‹`/`›` button pair
-  (`hidden … md:flex`) because a trackpad-less mouse can't drag it.
-- Edge-fade overlays (`bg-gradient-to-r/l from-bg to-transparent`, `w-10`,
-  `pointer-events-none`) indicate overflow. These two are the only gradients.
+  (`hidden … md:flex pointer-coarse:hidden`) because a trackpad-less mouse can't
+  drag it. The buttons sit outside the scroller, so they never cover a card, and
+  they are not shown on touch.
+- There are no edge fades. Two gradient overlays used to hint at off-screen
+  columns, but they covered the peeking column's count (removed in v3.26.0);
+  `designHybrid.test.mjs` keeps them out.
 
 ### 7.4 Signal Rail (`components/SignalRail.tsx`)
 
@@ -348,10 +445,18 @@ unmapped priority falls back to `medium` so a render can never throw.
 - "Signal Overview" rollup: three `border border-line bg-surface p-2.5 text-center`
   cells (Active / Blocked / Done); Blocked flips to `border-fail bg-fail-bg`.
 - "Activity" feed: most recent 20 log entries, `divide-y divide-line/40`; each row
-  is a button with a mono agent chip, the message, and a relative timestamp.
-- Below `md` it becomes a right-anchored slide-over drawer.
+  is a button with an agent chip (`max-w-[7rem] truncate font-sans text-[11px]`),
+  the message, and a mono relative timestamp. A locked task's row shows the card
+  title instead of the log text and does not open.
+- Below `md` it becomes a right-anchored slide-over drawer (`role="dialog"`),
+  closed by its own Close button, Escape or the backdrop.
 
 ### 7.5 Metrics dashboard (`components/MetricsDashboard.tsx`)
+
+**Not currently shown.** The owner had the toggle hidden:
+`METRICS_TOGGLE_HIDDEN` in `lib/uiSettings.ts` is `true`, and the button is
+commented out in `BoardFilters.tsx`. The Portfolio tab is hidden the same way
+(`HIDDEN_VIEWS`). The code is kept, so its recipe still applies:
 
 `border-b border-line bg-surface/70 px-3 py-2.5 backdrop-blur-sm animate-fadeIn`;
 cards in a `grid-cols-2 sm:grid-cols-4 md:grid-cols-7` grid, each
@@ -359,21 +464,22 @@ cards in a `grid-cols-2 sm:grid-cols-4 md:grid-cols-7` grid, each
 value over a `text-[9px] uppercase tracking-wider` label. Blocked / Overdue cards
 escalate to `border-fail bg-fail-bg` / `border-warn bg-warn-bg` when non-zero.
 
-### 7.6 About (`components/About.tsx`)
+### 7.6 About (`components/About.tsx`, `about/*.tsx`)
 
-Data-driven from `lib/aboutContent.ts` (`TRUST_METRICS`, `TOUR_SHOTS`,
+Data-driven from `lib/aboutContent.ts` (`CHAPTERS`, `TRUST_METRICS`, `TOUR_SHOTS`,
 `ARCH_LAYERS`, `CLAIM_FLOW`, `SAFETY_LAYERS`, `RECLAIM_FLOW`, `STACK_ROWS`,
-`CAPABILITIES`, `LIFECYCLE_STEPS`, `FAQ`, `CURL_SNIPPET`). Rows use hairline
-dividers (`border-b border-line py-2.5 last:border-0`); step markers are
-`flex h-7 w-7 … border border-line bg-surface font-mono text-[11px]`. Counts
+`CAPABILITIES`, `LIFECYCLE_STEPS`, `FAQ`, `CURL_SNIPPET` and others). Step lists
+use `FlowRow` from `about/primitives.tsx`: hairline dividers
+(`border-b border-line py-3 last:border-0`) and a square marker
+(`h-8 w-8 … border border-line bg-surface font-mono text-xs font-semibold`). Counts
 (`TRUST_METRICS`) must be refreshed when the test suites change size.
 
 ### 7.7 Report a Bug/Request a feature sheet (`components/BugReportDialog.tsx`)
 
-Same slide-in shell as TaskSheet (§7, right-anchored `aside`, `fixed inset-0`
-scrim, `translate-x-full` ↔ `translate-x-0`, Escape-to-close) — the one other
-panel on the board that is not a task. Two conventions it introduces that a
-future form should reuse:
+Same slide-in shell as TaskSheet (§7.8, right-anchored `aside`, `fixed inset-0`
+scrim, `translate-x-full` ↔ `translate-x-0`), plus Escape-to-close, which
+TaskSheet does not have — the one other sheet on the board that is not a task.
+Two conventions it introduces that a future form should reuse:
 
 - **Char counter.** A right-aligned `font-mono text-[10px] tabular-nums
   text-muted` count next to the field label, driven by a pure
@@ -404,10 +510,11 @@ once `GET /api/bug-reports/config` confirms the feature, and renders nothing
 at all (not a disabled/hidden button) when it is off — same
 zero-layout-change-by-default contract every earlier entry point used. The
 icon's own footprint still has to come from somewhere in the row when it IS
-on: the api-token input (`sm:w-36`, short placeholder, lots of slack) takes
+on: the token field (`sm:w-36`, short placeholder, lots of slack) takes
 a `bugReportEnabled`-only width cut sized to the icon's exact footprint
-(27px mouse / 44px coarse pointer), scoped to the one breakpoint band where
-the row is actually tight and reset at `xl` — see the comment above the
+(27px mouse / 44px coarse pointer). It applies at every `md`+ width with no
+reset at `xl`, because the docked filters (§7.9) make the header compete for
+width at every desktop size — see the comment above the
 `tokenInputBugIconClawback` const in `App.tsx` for the full mechanism (a
 `min-width` floor alone does not move a flex-wrap line-break decision; only
 an actual width reduction does).
@@ -421,22 +528,24 @@ viewports, so the entry was hidden behind the popover instead), and a slim
 global footer link (`AppFooter.tsx`, v2.16.3, added because the popover was
 still a 3-tap discovery path on a phone). An unlabelled icon-only button
 sidesteps the ORIGINAL width problem the popover was built to avoid, so a
-single direct, always-visible entry point now covers the same ground the
-popover + footer combination did. `HeaderHelp.tsx` reverts to explaining
-only the agent-id/api-token fields; its own `max-lg:fixed` viewport
+single direct entry point now covers the same ground the popover + footer
+combination did (below `md` it sits behind the header's `⋯` disclosure).
+`HeaderHelp.tsx` reverts to explaining only the agent-id and token fields, plus
+the card-details lock state (v3.18.0); its own `max-lg:fixed` viewport
 containment fix (below) is unrelated to what the popover contains and
-stays. Guarded by `scripts/check-header-layout.mjs`, which measures the
-header's height with the feature flag ON vs OFF at eleven widths
-(320-1920px) in both pointer environments — the hard requirement is that
-ON and OFF measure IDENTICALLY; a width that would wrap only when the icon
-is present must be fixed by tightening the icon/theme group's layout, not
-accepted as a taller ON-state header.
+stays. Guarded by `scripts/check-header-layout.mjs`. It checks the header's
+height with the feature flag ON at 14 widths (320-2048px) without touch and at
+six with a touch pointer. In CI it then compares ON against OFF in 8px steps
+around the wrap points, for both pointer types and all three theme modes. The hard
+requirement is that ON and OFF measure IDENTICALLY; a width that would wrap only
+when the icon is present must be fixed by tightening the icon/theme group's
+layout, not accepted as a taller ON-state header.
 
 **The "i" popover itself must stay viewport-anchored below `lg`, not
 button-anchored** (unrelated to what it contains — this is about the
 popover's own position). `right:0` positions a popover relative to its own
-trigger button, not the viewport — fine for a narrow popover (ProjectPicker's
-`w-48`) near a predictable edge, but a wide one (this `w-80`) clipped off the
+trigger button, not the viewport — tolerable for a narrow popover near a
+predictable edge, but a wide one (this `w-80`) clipped off the
 LEFT edge whenever the "i" button sat less than 320px from it: measured at
 320-390px AND again at 768-820px, where the full header-controls row is
 already inline and crowds the button rightward. No width/max-width tweak
@@ -444,7 +553,9 @@ fixes an anchor-relative overflow — the fix is a different ANCHOR, not a
 smaller box. Below `lg` (1024px) this popover is `fixed` + `inset-x-3`
 (viewport margins, bottom-pinned), the same strategy `ColumnColorsControl`
 already uses below `sm` — just at a wider cutover, because this popover is
-wider and sits further right in a busier row. From `lg` up it reverts to the
+wider and sits further right in a busier row. (The project picker, and
+`ColumnColorsControl` from `sm` up, are `fixed` and placed from the trigger's
+measured position by `lib/useMenuPlacement.ts`.) From `lg` up it reverts to the
 original `absolute right-0` anchored dropdown. `max-w-[calc(100vw-1.5rem)]`
 is an unconditional safety net at every breakpoint. Guarded by
 `scripts/check-header-layout.mjs`'s popover-containment check (real
@@ -458,8 +569,9 @@ button pinned under Safari's floating bottom toolbar. Defenses applied:
 `position:fixed` panel translated off-screen via `translate-x-full`, or an
 absolutely-positioned descendant like the honeypot's `-left-[9999px]` offset,
 can still widen WebKit's document scroll area even though nothing is
-visually overflowing) plus the same `overflow-x: hidden` on `html, body` as
-a second line of defense (`index.css`); `inert` on the closed sheet so it
+visually overflowing) plus horizontal clipping at the document root as
+a second line of defense (`index.css`: `overflow: hidden` on html/body,
+`overflow-x: hidden` / `clip` in the phone layout); `inert` on the closed sheet so it
 exits the a11y tree and tab order immediately; `height: 100dvh` so mobile
 chrome cannot clip it; and a submit button pinned in its own `shrink-0`
 footer OUTSIDE the scrollable body (`form="bug-report-form"` associates it
@@ -471,12 +583,60 @@ OS-level pinch-zoom-on-focus chrome itself is not reproducible outside a
 physical iPhone — see `bugReportContract.test.mjs` for the source-level
 guards and the card's test notes for what was actually measured.
 
+### 7.8 Task sheet (`components/TaskSheet.tsx`)
+
+The read-only detail panel a card opens:
+`fixed right-0 top-0 z-50 flex h-screen w-full max-w-md flex-col border-l border-line bg-surface transition-transform duration-200`,
+over a `bg-black/40 dark:bg-black/60` scrim.
+
+- Header: mono id, title (`text-base font-semibold`, sans), then the priority and
+  status badges and the project, milestone and agent chips. The chips are the
+  card's sans recipe with a fixed cap (`max-w-[12rem]`, agent `max-w-[14rem]`).
+- Body: Description, Stage Owners, Metadata, Comments and Agent Log, each under a
+  `font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-muted`
+  heading. Comments and log entries read oldest first, in hairline boxes with a
+  sans agent chip and a mono timestamp.
+- It closes from ✕ or the scrim. The scrim ignores clicks for the first 400ms
+  (`BACKDROP_GUARD_MS`) and the tail of a double-click, so double-clicking a card
+  does not close what it just opened. There is no Escape handler.
+- The comment, log and assignment forms are hidden at the owner's request
+  (v3.18.2) and commented out, not deleted: agents write through the API.
+
+### 7.9 Board filters (`components/BoardFilters.tsx`)
+
+Search, priority, assignee, harness (only when a card names one), sort, the
+ownership bubbles, Reset (only while a filter is active) and Columns.
+
+- Inputs and selects are
+  `border border-line bg-surface font-sans text-[11px] text-ink`, sentence case.
+  Buttons stay uppercase mono.
+- **Ownership bubbles**: 16px circles in the §6.5 fills, each with a letter
+  (G / A / R) in `#14130f` so the filter does not rely on colour, plus a neutral
+  "show all" bubble. Selected ones take `ring-2 ring-offset-1 ring-ink`. Several
+  can be selected at once.
+- **One instance, two places** (v3.17.2). On desktop (`DESKTOP_HEADER_QUERY`: `md`
+  up with a fine pointer, or `lg` up with any pointer) the row is portalled into
+  the header. Everywhere else it sits above the board as its own strip.
+
+| Width | Filter row |
+|---|---|
+| undocked, `< sm` | Search and count stay visible; the rest is behind a Filters button |
+| undocked, `sm` up | All controls inline, wrapping |
+| docked, `< 56.25rem` (900px) | The harness select is hidden |
+| docked, `< 117.5rem` (1880px) | A full-width second header row |
+| docked, `117.5rem` up | Inline in the first header row; shrinks and never wraps |
+
+- Docked selects are capped (`max-w-[10rem]`, sort `12rem`), so a long agent id
+  cannot widen the header. The tabs and the project picker come before the
+  filters, so they do not move when the filters appear. Both rules are measured
+  by `scripts/check-header-layout.mjs`.
+
 ---
 
 ## 8. Theming
 
-- Class-based (`tailwind.config.js` → `darkMode: 'class'`); `.dark` on the root
-  swaps every token.
+- Class-based: `@custom-variant dark (&:where(.dark, .dark *))` in `index.css`
+  makes `dark:` follow the class, and `.dark` on the root swaps every token.
 - Three stored modes (v2.17.0): `'auto'` (follows OS `prefers-color-scheme`,
   the default with no stored choice), `'light'`, `'dark'` (explicit, always
   win). Resolution is pure and lives in `client/src/lib/theme.ts`:
@@ -506,11 +666,18 @@ guards and the card's test notes for what was actually measured.
 
 ## 9. Motion
 
-Deliberately minimal. The only tokenised animation is `animate-fadeIn`
-(`fadeIn 180ms ease-out`, opacity + a 2px rise) on the metrics dashboard
-entrance. The live dot uses Tailwind's `animate-pulse`. Interaction feedback is
-`transition-colors` on hover and `active:scale-[0.96–0.98]` on buttons. No other
-keyframes exist; add animation sparingly.
+Deliberately minimal. The brand mark's live card uses Tailwind's
+`animate-pulse`, switched off under `prefers-reduced-motion`. Interaction
+feedback is `transition-colors` on hover and `active:scale-[0.98]` on buttons
+(`0.95` on the board scroll buttons, `0.92` on the filter bubbles). Sheets slide
+in over 200ms.
+
+The only tokenised animation is `animate-fadeIn` (`fadeIn 180ms ease-out`,
+opacity + a 2px rise), declared in `@theme`; its one user is the metrics
+dashboard, which is currently hidden (§7.5). It is the only `@keyframes` rule in
+the client. The Ask figure in About also loops SVG `<animate>` dots along its
+route lines (`about/Ask.tsx`), and those do not honour reduced motion. Add
+animation sparingly.
 
 ---
 
@@ -518,10 +685,14 @@ keyframes exist; add animation sparingly.
 
 | Breakpoint | Behaviour |
 |---|---|
-| `< sm` | Header wraps; board columns are `85vw` snap-scroll; card badge group takes a full line; metrics 2-up; Signal Rail is a slide-over drawer |
-| `sm` (≥640px) | Badge group returns inline; metrics 4-up; some header labels reveal |
-| `md` (≥768px) | Columns become `w-72`; `‹`/`›` scroll buttons and the docked Signal Rail appear (`w-80`); mobile-only header controls hide |
-| `lg` | Additional header labels reveal |
+| `< sm` | Header wraps; board columns are `85vw` snap-scroll; board padding `p-2`; secondary filters sit behind a Filters button |
+| `sm` (≥640px) | Board padding `p-4`; undocked filters go inline |
+| `md` (≥768px) | Columns become `w-72`; the docked Signal Rail appears (`w-80`), as do the `‹`/`›` scroll buttons on fine pointers; the `⋯` disclosure and Signal toggle hide; the filters dock into the header on fine pointers |
+| `lg` (≥1024px) | The filters dock with any pointer; the agent-binding labels (`claim: …`) reveal |
+| `117.5rem` (1880px) | The docked filters join the first header row (§7.9) |
+
+Card badges stay inline at every width. The hidden metrics dashboard would step
+2-up, 4-up at `sm`, 7-up at `md`.
 
 Guarded by `client/src/lib/mobileToolbar.test.mjs` and `responsive.test.mjs`,
 which also assert the `100dvh` `.h-screen` override, the plain `h-screen`
@@ -539,55 +710,74 @@ WebKit's text autosizer from inflating prose independently of the
 
 ## 11. Accessibility
 
-- Contrast targets are annotated in `index.css` and met: light text is 14.73:1
-  (`--ink`) / 4.97:1 (`--muted`); dark is 13.1:1 / 8.8:1. Operational foregrounds
-  range 4.89:1–8.20:1 (light).
+- Text contrast on `--bg`: light is 14.73:1 (`--ink`) / 4.97:1 (`--muted`); dark
+  is 15.30:1 / 8.85:1. Operational foregrounds on `--surface` range
+  4.89:1–8.20:1 in light.
+- On its own tint a foreground is lower. At full opacity every status and priority
+  badge clears 4.5:1 except light `--warn` on `--warn-bg`, which works out at 4.41:1 and is
+  used by the `IN_REVIEW` badge and the warning chips. `designHybrid.test.mjs`
+  checks only the `--prio` and `--fail` pairs. The Done column's `opacity-70`
+  lowers the contrast of everything in it.
+- **One focus ring.** `:focus-visible` in `index.css` draws a solid 2px `--ink`
+  outline at a 2px offset on every focusable element (v3.26.0). A component may
+  change the offset, never remove the ring: cards and activity rows draw it
+  inset (`focus-visible:-outline-offset-2`) because their scrollers would clip
+  it. `outline-none` is banned (§12).
 - Status is encoded three ways — stripe, label, glyph — so it survives greyscale.
-- Interactive icons carry `aria-label` (`Status: IN_PROGRESS`, `Live connection`,
-  `Scroll columns left/right`, `Close metrics dashboard`).
+  The filter bubbles carry letters for the same reason.
+- Interactive icons carry `aria-label` (`Scroll columns left/right`,
+  `Toggle signal rail`, `Close`); so do status marks (`Status: IN_PROGRESS`,
+  `Live connection`).
 - `color-scheme` keeps native controls legible in both themes.
-- Decorative overlays and gradients are `pointer-events-none` + `aria-hidden` by
-  nature (non-interactive divs).
+- Decorative icons are `aria-hidden`; the text beside them carries the meaning.
 
 ---
 
 ## 12. Anti-Patterns (enforced)
 
-These are banned and machine-checked across `client/src/**/*.{ts,tsx}` by
-`client/src/lib/about.test.mjs` and `client/src/lib/responsive.test.mjs` (plus
-the component contract test in `server/test/kanban.test.js`):
+| Banned | Why | Checked in |
+|---|---|---|
+| `shadow-*` utilities | Depth is hairlines only | all of `client/src` |
+| `rounded-full` | The system is rectilinear | all of `client/src` |
+| any other radius, beyond the §4 exceptions | The system is rectilinear | `BugReportDialog.tsx` only |
+| `Inter` | Not the chosen voice | all of `client/src` |
+| `Roboto` | Not the chosen voice | all of `client/src` |
+| `outline-none`, `outline-hidden`, `outline-0` | They remove the focus ring (§11) | all of `client/src` |
+| the person glyph `U+1F464` | Replaced by the agent-id chip | the About sources, `App`, `Board`, `Column`, `TaskCard`, `TaskSheet`, `SignalRail`, `Portfolio`, `types.ts`, `api.ts` |
+| the `fail` / `down` token on a priority, or on a status other than `BLOCKED` | Red means trouble (§2.3) | `priority.ts`, `status.js` |
 
-| Banned | Why |
-|---|---|
-| `shadow-*` utilities | Depth is hairlines only |
-| `rounded-full` (and any radius) | The system is rectilinear |
-| `Inter` | Not the chosen voice |
-| `Roboto` | Not the chosen voice |
-| the person glyph `U+1F464` | Replaced by the mono agent-id chip |
+"All of `client/src`" means every `.ts` and `.tsx` file, scanned by
+`responsive.test.mjs` (`designHybrid.test.mjs` for the outline ban). The narrower
+checks live in `bugReportContract.test.mjs`, `about.test.mjs`,
+`optFeatures211.test.mjs`, `designHybrid.test.mjs` and the contract test in
+`server/test/kanban.test.js`.
 
-`columnColors.test.mjs` additionally forbids interpolating a Tailwind border
-class inside a template string (it would be invisible to the JIT scanner).
+Never interpolate a Tailwind class inside a template string: the JIT scanner
+cannot see it. `columnColors.test.mjs` checks this for the border classes in
+`columnColors.ts`.
 
 ---
 
 ## 13. Where the Tokens Live / How to Change Them
 
 1. **Add or change a colour** → edit the custom property in **both** `:root` and
-   `.dark` in `client/src/index.css`, then confirm the utility exists in
-   `client/tailwind.config.js` `theme.extend.colors` (add it if new).
+   `.dark` in `client/src/index.css`, then confirm the `@theme` block at the top
+   of that file maps it (`--color-<name>: var(--<name>)`; add it if new).
 2. **Use it** → reference the Tailwind utility (`bg-surface`, `text-fail`), never
    a raw hex, and never interpolate a class name.
-3. **A new column accent** → extend `ColumnColorToken`, `COLUMN_COLOR_LABELS`,
-   `ACCENT_CLASS`, `SWATCH_CLASS`, and (if it becomes stock)
-   `DEFAULT_COLUMN_COLORS` in `client/src/lib/columnColors.ts`, keeping every
-   class **literal**.
+3. **A new column accent** → extend `ColumnColorToken`, `COLUMN_COLOR_TOKENS`,
+   `COLUMN_COLOR_LABELS`, `ACCENT_CLASS`, `SWATCH_CLASS`, and (if it becomes
+   stock) `DEFAULT_COLUMN_COLORS` in `client/src/lib/columnColors.ts`, keeping
+   every class **literal**.
 4. **A new status** → add it to `STATUS_STYLES` in `client/src/status.js`,
-   `status.d.ts`, `CANONICAL_STATUSES` in `lib/status.ts`, the server's
-   `STATUSES` in `server/store.js`, and the `COLUMNS` list in `Board.tsx`.
-5. **A font change** → update the stack in `tailwind.config.js` *and* the
-   matching `.font-*` rule in `index.css`.
+   `CANONICAL_STATUSES` in `lib/status.ts`, the server's `STATUSES` in
+   `server/state-machine.js`, the `COLUMNS` list and the `groupTasks` buckets in
+   `client/src/board-model.js`, `COLUMN_ACCENTS` in `Column.tsx`, and
+   `DEFAULT_COLUMN_COLORS` in `lib/columnColors.ts`.
+5. **A font change** → update the `--font-*` stack in `@theme` *and* the matching
+   `.font-*` (or `body`) rule, all in `index.css`.
 
-**Guards to keep green:** `client/src/lib/theme.test.mjs`,
-`columnColors.test.mjs`, `about.test.mjs`, `responsive.test.mjs`,
-`mobileToolbar.test.mjs`, and the `DESIGN.md visual contract` test in
-`server/test/kanban.test.js`.
+**Guards to keep green:** `client/src/lib/designHybrid.test.mjs`,
+`theme.test.mjs`, `columnColors.test.mjs`, `about.test.mjs`,
+`responsive.test.mjs`, `mobileToolbar.test.mjs`, `headerFilterDock.test.mjs`, and
+the `DESIGN.md visual contract` test in `server/test/kanban.test.js`.

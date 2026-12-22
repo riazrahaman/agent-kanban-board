@@ -1,6 +1,6 @@
 # Agent Kanban Board — System Design & Architecture Specification
 
-**System Version:** 3.29.3<br>
+**System Version:** 3.29.4<br>
 **Target Environment:** Local-first Autonomous AI Agent Swarms & Human Ops Oversight  
 **Repository:** `agent-kanban-board`
 
@@ -33,15 +33,16 @@ The **Agent Kanban Board** is a specialized, local-first state dashboard and orc
 
 | Layer / Concern | Technology | Version | Purpose / Rationale |
 |---|---|---|---|
-| **Runtime** | Node.js (ESM) | 20.x, 22.x | Native ES Modules (`"type": "module"`), native `node:test` runner, native `fetch`, native `fs/promises`. |
-| **HTTP Framework** | Express | ^5.0.1 | Minimalist HTTP routing, middleware pipeline, and streaming response handler for SSE. |
-| **Persistence (YAML)** | `yaml` | ^2.9.0 | High-performance YAML parsing and stringification for Git-backed cards. |
+| **Runtime** | Node.js (ESM) | >=20.3 (CI: 20.x, 22.x) | Native ES Modules (`"type": "module"`), native `node:test` runner, native `fetch`, native `fs/promises`. |
+| **HTTP Framework** | Express | ^5.3.0 | Minimalist HTTP routing, middleware pipeline, and streaming response handler for SSE. |
+| **Persistence (YAML)** | `yaml` | ^2.9.1 | High-performance YAML parsing and stringification for Git-backed cards. |
+| **Response Compression** | `compression` | ^1.8.2 | Compresses API and static responses. `/api/events` is excluded from this middleware and compresses its own frames when the client accepts it. |
 | **Cross-Origin Control** | `cors` | ^2.8.5 | Restricts browser access strictly to the configured frontend origin. |
 | **Version Control Integration** | `child_process.execFile` (promisified) | Native | Direct execution of `git add` and `git commit` without external Git wrapper overhead. |
 | **Health & Readiness** | `server/routes/health.js` | Native | `GET /api/health` (+ `/healthz`) is a liveness probe that always answers 200 to a probe that sends no token (with `KANBAN_READ_AUTH=token` an invalid token presented there counts a failed-auth strike, since 3.18.1), with store/reaper/backup state and `credential_map` (§2.10); `GET /api/health/ready` returns 503 until the store has loaded, and `render.yaml` health-checks that path. |
 | **Credential Coverage (§2.10)** | `server/utils/credentialMap.js` | Native | Boot-time comparison of `KANBAN_PROJECT_TOKENS` against known store projects; exposes `credential_map: { status, covered, missing, extra }` on `GET /api/health` to alert on truncated token maps without taking down the board. |
 | **Deploy Drift (§2.10, v3.9.5; semver + tags fallback v3.12.7)** | `server/deployDrift.js`, `server/semver.js` | Native | Compares the running `server/package.json` version with the newest published version once after boot and every `KANBAN_DEPLOY_DRIFT_INTERVAL_MS` (default 2 h since v3.23.0, was 30 min), plus one extra recheck 60 s after the grace boundary of a pending mismatch, and exposes `deploy_drift: { status, reason, running, latest_tag, source, checked_at, drift_since }` on `GET /api/health`. The comparison is semver, not string equality, and it is one-directional: `drift` means only that the running build is BEHIND the newest version; a build ahead of the newest release is `in_sync`. The monitor reads `releases/latest` first and falls back to the repository's tag list (`KANBAN_DEPLOY_DRIFT_TAGS_API_URL`, derived from the release URL) when the release is missing or older than the highest semver tag; `source` records which feed won. Drift only after `KANBAN_DEPLOY_DRIFT_GRACE_MS` (default 45 min); the timer is started only from `startServer` and the Telegram alert fires on transitions only. It exists because a hosted service with `checkSuites: true` SKIPS a deploy when CI is red and keeps serving the previous build with a green health probe. The GitHub side (`.github/workflows/deploy-drift.yml`, v3.23.0) is event-driven, not polled: on `workflow_run` completion of CI for a push to `main`, a failure opens or updates the single `Deploy drift:` `ops` issue immediately, and a success makes ONE non-blocking check that closes an open issue only when the live `/api/health` version is >= `server/package.json` at `head_sha` (it must not wait, because Railway holds the deploy until every check suite on the commit, this run included, has finished). A daily safety-net cron (05:17 UTC) and `workflow_dispatch` read the cached `deploy_drift` verdict and close the issue only when `reason` is `match`/`running_ahead`, live >= `server/package.json` on `main`, and the latest push CI on `main`'s tip succeeded. The close step closes EVERY open `Deploy drift:` issue (a duplicate from overlapping runs included) and never fails the run; failing to file the issue is fatal only on the CI-failure path (that deploy is already skipped), and a warning with exit 0 on the safety-net path, whose check suite sits on `main`'s tip where a red run could make Railway skip a waiting deploy. `GITHUB_TOKEN` only (`contents: read`, `issues: write`, `actions: read`). |
-| **Stateless Session & Stream Tickets** | `server/middleware/sessionAuth.js`, `server/middleware/streamTicket.js` | Native | HMAC stateless tokens for web sessions and single-use 60s stream tickets for EventSource streaming. |
+| **Stateless Session & Stream Tickets** | `server/sessionAuth.js`, `server/sessionChallenge.js`, `server/streamTicket.js` | Native | HMAC stateless tokens for web sessions and single-use 60s stream tickets for EventSource streaming. |
 | **Anonymous Bug Reports / Feature Requests** | `server/routes/bugReports.js`, `server/telegramSend.js` | Native (Telegram Bot API over global `fetch`) | Public "Report a Bug/Request a feature" form with Cloudflare Turnstile verification, honeypot protection and in-memory rate limiting. Each report is one private Telegram message to the owner, sent by the board's existing bot to `KANBAN_REPORT_TELEGRAM_CHAT_ID` or else `KANBAN_TELEGRAM_CHAT_ID`; it creates no card and no GitHub issue, and never carries the visitor's IP. |
 | **Ask-the-Board Knowledge Engine** | `server/routes/ask.js`, `server/askKnowledge.js` | Native | Password-gated (`x-ask-pass`) Q&A assistant with verbatim source-code retrieval and in-process live snapshots. Supports OpenRouter API and local Ollama (`qwen3.6:latest`) models. |
 
@@ -49,11 +50,11 @@ The **Agent Kanban Board** is a specialized, local-first state dashboard and orc
 
 | Layer / Concern | Technology | Version | Purpose / Rationale |
 |---|---|---|---|
-| **Core UI Framework** | React | ^19.3.0 | Functional components, hooks (`useState`, `useEffect`, `useMemo`, `useCallback`, `useLayoutEffect`, `useRef`), `React.memo` render gating on `Column`/`TaskCard`, React.StrictMode. |
-| **DOM Renderer** | React DOM | ^19.3.0 | Client-side root mounting (`createRoot`). |
-| **Build & Dev Server** | Vite | ^8.3.3 | Lightning-fast HMR, ES module bundling, asset optimization, `/api` dev proxy to the backend. |
+| **Core UI Framework** | React | ^19.3.1 | Functional components, hooks (`useState`, `useEffect`, `useMemo`, `useCallback`, `useLayoutEffect`, `useRef`), `React.memo` render gating on `Column`/`TaskCard`, React.StrictMode. |
+| **DOM Renderer** | React DOM | ^19.3.1 | Client-side root mounting (`createRoot`). |
+| **Build & Dev Server** | Vite | ^8.3.8 | Lightning-fast HMR, ES module bundling, asset optimization, `/api` dev proxy to the backend. |
 | **Language** | TypeScript | ^7.0.2 | Strict type definitions (`types.ts`, `status.ts`, component props). |
-| **Styling Engine** | Tailwind CSS v4 | ^4.3.3 | Utility-first styling with `@tailwindcss/vite` adhering to the editorial minimalist design system. |
+| **Styling Engine** | Tailwind CSS v4 | ^4.3.5 | Utility-first styling with `@tailwindcss/vite` adhering to the editorial minimalist design system. |
 | **Theming** | CSS custom properties + `color-scheme` | Browser Native | Warm-cream light / midnight-navy blueprint dark palettes (adopted from the Stack Field Guide); explicit choice beats OS preference; persisted in `localStorage`; native controls follow the active scheme. |
 | **Responsive Layout** | Tailwind breakpoints + `100dvh` + one phone-layout media block | Browser Native | Two layouts (v3.2.4). Desktop/tablet/mouse/landscape: the `h-screen` (`100dvh`) app shell with internal column scrolling, html/body `overflow: hidden`. Phone layout (`(max-width: 47.99rem) and (pointer: coarse)`): the document scrolls like a normal website (html scroller, sticky `.app-header`, full-height columns in the horizontal snap strip, Portfolio/About flow), the only way iOS Safari draws content behind its translucent floating toolbar; full-height overlays lock the document scroll (`lib/scrollLock.ts`). The header pads `env(safe-area-inset-top)` (`viewport-fit=cover`). `.h-screen` stays `100dvh` for TaskSheet/BugReportDialog so their pinned footers stay visible. `85vw` snap-scroll columns below `md` (`w-72` from `md` up) with bottom scroll padding of `safe-area-inset-bottom + 5rem` on coarse pointers below `md` (Column/Portfolio/About) so the last row can clear the floating toolbar, Signal Rail collapses into a slide-over drawer below `md`. Below `md`/`sm` the secondary header and toolbar controls collapse behind a `⋯` / `Filters` disclosure (v2.9.1), the column paging arrows are `hidden … md:flex`, and the task-card badge group wraps full-width so the id stays readable. Phone controls carry `py-1.5` touch padding. `touch-action: pan-x pan-y` on EVERY element (`*`, v3.2.4 — WebKit resets the effective value at each scroll container, so a root-only rule never reached the board) + a JS guard (multi-touch `touchmove`, WebKit `gesture*`; non-passive, capture, on document and window; no wheel listener, so desktop zoom is untouched) block pinch zoom without narrowing any scroll axis; `text-size-adjust: 100%` stops WebKit's text autosizer from inflating prose independently of the `any-pointer: coarse` input-zoom rule. |
 | **Top-Level Views** | React state (no router) | Browser Native | A segmented **Board / About** switcher drives a `useState<'board' \| 'portfolio' \| 'about'>` (the **Portfolio** tab is currently hidden: its entry in `App.tsx` is commented out, the view and its code remain, and a stored `portfolio` view resolves to the board). The **About** view (`components/About.tsx`, data in `lib/aboutContent.ts`) is an in-app product overview that takes the live server `version` prop so it can never go stale, featuring an interactive 24-minute system walkthrough video with chapter jump chips. |
@@ -70,7 +71,7 @@ The **Agent Kanban Board** is a specialized, local-first state dashboard and orc
 | **Stage Ownership** | `stage_owners` task map | Server + React UI | Create, patch-transition, and claim writes record the responsible actor for each stage; the task inspector and alerts surface that ownership history. Since v3.21.0 `assigned_agent` itself follows custody: a legal transition by the expected stage worker transfers the lease, and rejection/demotion edges release it to the pool. |
 | **Privileged Cleanup** | `deleteTask` / `purgeTasks` | Express + store | `DELETE /api/tasks/:id` and `POST /api/tasks/purge` are privileged-role-only, audited cleanup operations. |
 | **Real-Time Transport** | W3C `EventSource` (SSE) | Browser Native | Automatic reconnects, low overhead streaming, unidirectional server-to-client push. **Diff events are the default** (one `task.<kind>` per changed task); `?mode=snapshot` restores whole-board snapshots and `?prime=1` sends an initial `event: tasks` snapshot. A single client stream carries both diffs and `event: settings` (v2.8.0). |
-| **Outbound Alerts** | Telegram Bot API via global `fetch` | Node 20/22 native | `server/notifier.js` subscribes to the diff event stream and posts a full-detail alert when the reaper returns a task to `READY` (lease expired / orphan normalized). No dependency; off unless a bot token + chat id are configured; delivery is fail-silent so an outage never affects the reclaim. Alerts that exceed Telegram's 4096-char limit drop low-value rows first and always keep the reason, holder, and board deep link. |
+| **Outbound Alerts** | Telegram Bot API via global `fetch` | Node 20/22 native | `server/notifier.js` subscribes to the diff event stream and posts a full-detail alert for five events by default: the reclaims `lease_expired`, `orphan_normalized` and `progress_stalled`, and the early warnings `stall_warning` and `lease_warning` (§5.3); `KANBAN_NOTIFY_EVENTS` replaces that list. No dependency; off unless a bot token + chat id are configured; delivery is fail-silent so an outage never affects the board. Alerts that exceed Telegram's 4096-char limit drop low-value rows first and always keep the reason, holder, and board deep link. |
 | **Daily Backup (v3.17.1)** | Telegram Bot API `sendDocument`, system `tar` | Node 20/22 native `fetch` + `FormData` | `server/telegramBackup.js` snapshots all board data under the mutation lock (`runBackupNow`), packs a `.tar.gz` and sends it to the Telegram chat once a day at `KANBAN_TELEGRAM_BACKUP_HOUR` in `KANBAN_TELEGRAM_BACKUP_TZ` (default 03:00 `Asia/Dubai`). Off by default; DST-safe scheduler; retries, failure alert, 50 MB guard, 24 h marker file. |
 | **Bundling for Tests** | `esbuild` | ^0.25.0 | On-the-fly TS bundling in `.mjs` test runner across Node 20.x & 22.x. |
 
@@ -136,7 +137,7 @@ flowchart TD
     subgraph Layer6 ["6. In-Memory State & Event Fan-Out Bus"]
         MemState["In-Memory Cache & Index\n(tasks[] + project/id index updated only on disk success)"]
         EventBus["notify({ kind, task, prev, project })\nonDiff · onChange · onAudit Listeners"]
-        Notifier["Telegram Notifier (notifier.js)\n(Full-detail alerts on task reclaims)"]
+        Notifier["Telegram Notifier (notifier.js)\n(Reclaim alerts, stall & lease warnings)"]
         Webhooks["Signed Webhooks (webhooks.js)\n(HMAC-SHA256 event envelopes to subscriber URLs)"]
         AuditSink["Audit Logger (auditLog.js)\n(Appends JSONL audit lines)"]
     end
@@ -177,7 +178,7 @@ flowchart TD
 
     MemState --> EventBus
     EventBus -->|"Diff Events"| SSE_Route
-    EventBus -->|"Reclaimed Events"| Notifier
+    EventBus -->|"Reclaims & Warnings"| Notifier
     EventBus -->|"Webhook Envelopes"| Webhooks
     EventBus -->|"Audit Records"| AuditSink
 
@@ -344,13 +345,62 @@ function withMutationLock(operation) {
 }
 ```
 
+### 5.3 Leases, Stall Deadlines, Warnings & Declared Waits
+
+Two independent clocks run on a held card, and either one can return it to `READY`. The rules live in `server/store/leases.js` (windows, deadlines, warnings, reaper) and `server/store.js` (`applyClaim`, `patchTask`, `renewLease`, `appendLog`).
+
+| Clock | Anchored on | Window | Moved by | Reclaim reason |
+|---|---|---|---|---|
+| **Lease** | `claim_expires_at` | the card's pinned `claim_lease_ms`, else `KANBAN_CLAIM_TTL_MS` (600000) | a claim or hand-off, a heartbeat, or a log or `PATCH` by the holder | `lease_expired` |
+| **Progress stall** | `last_progress_at` | `KANBAN_PROGRESS_STALL_MS` (1800000) in `PLANNING`/`IN_PROGRESS`; `KANBAN_STAGE_STALL_MS` (86400000) in `IN_REVIEW`/`VALIDATION`; `0` disables either | a claim, an assignment, a `PATCH` or a log. **Never a heartbeat** | `progress_stalled` |
+
+A card can therefore be reclaimed as `progress_stalled` while its lease is still live. `IN_REVIEW` and `VALIDATION` have their own window (v3.20.0) because a stage that waits for a decision is quiet by design.
+
+**Orphans.** An active card with no owner or no lease is on neither clock. It is reclaimed as `orphan_normalized` once it has been untouched (`updated`) for `KANBAN_ORPHAN_GRACE_MS` (300000; `0` reclaims on the next sweep). This window is deliberately separate from the claim TTL.
+
+**Reaper sweep.** `reapExpiredClaims` runs every `KANBAN_REAP_INTERVAL_MS` (30000) under the mutation lock. `KANBAN_REAP_ENABLED=0` or an interval of `0` or less disables it. It never reclaims `READY_TO_SHIP`, `BLOCKED` or `DONE` cards. A stale owner left on a `READY` card by data older than v3.24.0 is cleared when that lease lapses.
+
+**Derived fields.** Task responses and SSE task frames carry these fields; they are always present, and `null` when they do not apply (`withStallFields`):
+
+| Field | Meaning |
+|---|---|
+| `stall_deadline_at`, `stall_window_ms` | When the stall sweep reclaims the card, and the window behind it. Computed on read by the same predicate the reaper uses, never stored. `null` together when the stall check does not cover the card. |
+| `lease_window_ms` | The effective lease window behind `claim_expires_at`. |
+| `waiting_until`, `waiting_reason` | The active declared wait. |
+| `claim_id` | The current claim's identifier. |
+
+A reader locked out by the master password still gets the timing fields, but not `waiting_reason` or `claim_id`.
+
+**Early warnings.** In the same sweep the reaper emits `task.stall_warning` at 80% of the stall window (v3.25.0) and `task.lease_warning` at 80% of the lease window (v3.27.0). Both go to the SSE diff stream, the Telegram notifier, webhooks and the audit bus. They are signals, not mutations: the card, its `version` and `last_progress_at` do not change. Each fires once per window. Progress or a new declared wait re-arms the first; a lease renewal re-arms the second. The dedupe state is in memory, so a restart can repeat one warning.
+
+**Declared waits (v3.29.0).** `POST /api/tasks/:id/logs` accepts `wait: { reason, for_ms }` from the current holder of a live lease.
+
+- The wait pushes `stall_deadline_at` out to `waiting_until` when that is later than the normal deadline. It never shortens the deadline and it does not extend the lease beyond the renewal any holder log gives.
+- Consecutive waits share one budget, `KANBAN_MAX_WAIT_MS` (7200000), counted from the first wait. Each wait is clamped to the end of that budget. After it, a further wait gets `409 wait_budget_exhausted` and nothing is written.
+- A plain log, a `PATCH`, a new claim or a custody change ends the wait and starts a fresh budget.
+- A malformed wait is a `400`, and so is any wait when `KANBAN_MAX_WAIT_MS=0`. A caller who is not the live holder gets `409 not_lease_holder`.
+
+**Claim generations (v3.29.1).** The server issues a fresh `claim_id` on every claim, re-claim, assignment and hand-off to a different worker. Renewals and the holder's own transitions keep it; releasing the card clears it. `POST /api/tasks/:id/logs` accepts an optional `expected_claim_id`: a value that differs from the current `claim_id` gets `409 claim_id_mismatch` and nothing is written, so a delayed keep-alive cannot act on a newer claim.
+
+**A lapsed lease is never renewed (v3.29.1).** Once `claim_expires_at` has passed, no write by the former holder brings the lease back, even if the reaper has not swept the card yet:
+
+| Write by the lapsed holder | Result |
+|---|---|
+| Single-card heartbeat (privileged callers included), or re-claim of the active card | `409 not_lease_holder` with a `hint` for recovery |
+| Log or `PATCH` | Accepted, but renews neither this lease nor the holder's other leases |
+| Bulk heartbeat (`POST /api/agents/:agent_id/heartbeat`) | `200`; the lapsed card is skipped |
+
+`BLOCKED` cards are exempt: they are never swept, and leaving `BLOCKED` for an active stage re-arms the owner's lease. A transition that hands the card to a different worker, or an operator's `/assign`, is a new grant and arms a fresh lease.
+
+`scripts/agent-watch.mjs` is the client side of this contract: it exits on a warning so a harness can wake the agent, or with `--keepalive` posts bounded waits for the holder.
+
 ---
 
 ## 6. Persistence Subsystem & Atomic Protocols
 
 ### 6.1 Atomic File Protocol (`writeAtomic`)
 
-To guarantee zero corruption on unexpected process terminations (power loss, `SIGKILL`), files are never overwritten in-place. The following flowchart explains the atomic update sequence:
+To guarantee zero corruption on unexpected process terminations (power loss, `SIGKILL`), files are never overwritten in-place. With the JSON journal on (the default, §6.2) a single-task write appends one line to a sidecar file instead; whole-file writes, including journal compaction, still use this protocol. The following flowchart explains the atomic update sequence:
 
 ```mermaid
 flowchart TD
@@ -381,10 +431,12 @@ flowchart TD
         JSON_File["Target: server/tasks.json or KANBAN_DATA_FILE"]
         JSON_Format["Payload: JSON.stringify({ tasks }, null, 2)"]
         JSON_Write["writeAtomic(jsonFile, payload)"]
-        JSON_Journal["Optional: append one {op,id,task} line to .journal.jsonl
-(KANBAN_STORAGE_JOURNAL=1); compact past KANBAN_JOURNAL_COMPACT_BYTES"]
+        JSON_Journal["Default since v3.16.0: append one {op,id,task} line
+to .journal.jsonl"]
         JSON_Done["State updated in-memory"]
-        JSON_File --> JSON_Format --> JSON_Write --> JSON_Journal --> JSON_Done
+        JSON_File -- "journal on (default)" --> JSON_Journal --> JSON_Done
+        JSON_File -- "KANBAN_STORAGE_JOURNAL=0" --> JSON_Format --> JSON_Write --> JSON_Done
+        JSON_Journal -. "compact past KANBAN_JOURNAL_COMPACT_BYTES" .-> JSON_Format
     end
 
     subgraph Git_Mode_Details ["Git-Backed Persistence"]
@@ -486,7 +538,7 @@ forced-exit fallback instead of shutting down. Measured: ~0.12s with no stream
 attached, **5.13s with one**.
 
 The ordering below is therefore load-bearing. `server.js` keeps the open
-responses in an `openSseStreams` set purely so `drainSseStreams()` can end them
+responses in an `openSseStreams` map so `drainSseStreams()` can end them
 before the close, and ends them (`res.end()`) rather than destroying the socket,
 so the browser's `EventSource` sees a normal stream end and reconnects on its
 own schedule — onto the new container.

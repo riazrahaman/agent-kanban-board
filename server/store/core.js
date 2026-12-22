@@ -12,7 +12,7 @@
  * (storage factory, mutation lock, index maintenance, load/reset markers, the
  * aggregate dirty flag, the mutation serial). Extracted modules import the
  * bindings (ESM live bindings: a reassignment here is visible to every
- * importer) and store.js re-exports the accessors, so all 54 test files that
+ * importer) and store.js re-exports the accessors, so the test files that
  * import from ../store.js keep working unchanged.
  *
  * Never assign an imported binding from another module — call the setter below.

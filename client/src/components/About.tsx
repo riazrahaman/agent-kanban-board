@@ -658,7 +658,7 @@ export default function About({ version, visit, bugReportEnabled, onReportBug }:
 
       {/* Floating return-to-top, shown once the hero is well out of view. The
           field guides this is modelled on give it a pill and a drop shadow;
-          both are off-system here (DESIGN.md §7), so it is the same hairline
+          both are off-system here (DESIGN.md §12), so it is the same hairline
           square as every other control. It sits above the phone layout's
           floating toolbar clearance so the two never overlap. */}
       {(showTop || backTo) && (
