@@ -4,8 +4,8 @@
 <p style="font-size:34px;color:#6E6857;line-height:1.35">Same status code, opposite meanings. Collapsing them into one error is the mistake this design exists to avoid.</p>
 </div>
 <div style="display:flex;gap:40px">
-<div style="flex:1;background:#F6F2E8;border:1px solid #E6DFD0;border-top:8px solid #8A6A12;padding:44px;display:flex;flex-direction:column;gap:22px">
-<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px;font-weight:600;color:#8A6A12">409 &nbsp;Version mismatch</p>
+<div style="flex:1;background:#F6F2E8;border:1px solid #E6DFD0;border-top:8px solid #886812;padding:44px;display:flex;flex-direction:column;gap:22px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px;font-weight:600;color:#886812">409 &nbsp;Version mismatch</p>
 <p style="font-size:36px;font-weight:600;line-height:1.25">You wrote against stale data.</p>
 <p style="font-size:29px;color:#4A4636;line-height:1.45">Every PATCH carries the card's current <code style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:27px">expected_version</code>. Someone changed the card since you read it.</p>
 <p style="font-size:29px;color:#4A4636;line-height:1.45"><b>What the agent does:</b> re-read the card, re-apply, retry. The work is still yours.</p>

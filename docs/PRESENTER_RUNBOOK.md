@@ -1,7 +1,7 @@
 # Agent Kanban Board — Presenter's Runbook
 
 **Audience:** whoever is demoing this board live.
-**System:** Agent Kanban Board v3.29.4
+**System:** Agent Kanban Board v3.29.5
 **Status:** living document — see [§11 Keeping this file alive](#11-keeping-this-file-alive). It is version-pinned by `server/test/kanban.version.test.js`, so a release that forgets it fails CI.
 
 This is one ordered path from a clean machine to a live reclaim alert. It does not
@@ -352,7 +352,7 @@ sequence with expected version numbers: manual §6.2. Python client: §6.3.
 | Card snapped back to `READY` | Reaper: lease expired, stalled, or ownerless | Expected — this is also the point |
 | Ask console missing | `GET /api/ask/config` says `enabled:false` | A required secret is unset (§7) |
 | Ask refuses a question | Rate cap: 3 per IP per hour, 50 per day by default; a question the model was sent counts even if it then failed or timed out | Raise `KANBAN_ASK_PER_IP_PER_HOUR` (§7); on the hosted board, wait |
-| `429` on requests with a wrong token | Failed-auth throttling, on by default since v3.13.0 (60 failures per address per window) | Fix the token; valid credentials are still served. Locally, `KANBAN_AUTH_RATE_LIMIT_PER_MIN=0` turns it off |
+| `429` on requests with a wrong token | Failed-auth throttling, on by default since v3.13.0 (60 failures per address per window) | Fix the token; valid credentials are still served. Locally, `KANBAN_AUTH_RATE_LIMIT_PER_MIN=0` turns it off (the master-password unlock and Ask-the-Board keep their own limit of 10) |
 | `400 round must be a positive integer` | `POST /tasks` without `round` | Add `"round": 1` — it is required on create |
 | `400 agent_id is required` on a claim or log | No `X-Agent-Id` header; an `agent_id` in the body alone is not accepted from a worker credential | Add `-H "X-Agent-Id: builder-1"` |
 | `400 Invalid X-Agent-Harness header` | v3.22.0: the harness name is not on the allowlist (`claude`, `codex`, `agy`, `hermes`, `devin`, `pi`, `opencode` by default; Antigravity is `agy`), or (v3.22.1) the header was repeated with differing names. Nothing was written, and it is not a failed-auth strike | Send one of the values the error lists, or drop the header; `KANBAN_AGENT_HARNESSES` replaces the list |

@@ -118,7 +118,7 @@ test('status updates are announced via aria-live', () => {
   assert.match(dialogSource, /aria-live="polite"/)
 })
 
-test('Escape closes the sheet, matching TaskSheet\'s dialog convention', () => {
+test('Escape closes the sheet, like every other sheet', () => {
   assert.match(dialogSource, /e\.key === 'Escape'/)
 })
 

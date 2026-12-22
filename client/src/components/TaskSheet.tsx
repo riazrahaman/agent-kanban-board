@@ -4,6 +4,7 @@ import { addComment, appendLog, assignTask } from '../api'
 import { normalizePriority, PRIORITY_BADGE } from '../priority'
 import { formatStageOwners } from '../lib/stageOwners'
 import { decodeStored } from '../sanitize'
+import { useModalDialog } from '../lib/useModalDialog'
 import StatusBadge from './StatusBadge'
 
 type Props = {
@@ -69,6 +70,25 @@ export default function TaskSheet({ task, onClose }: Props) {
     const el = sheetRef.current
     if (el) el.scrollTop = 0
   }, [task?.id])
+
+  // Modal behaviour (Escape, focus in and back out); App makes the page behind
+  // it inert. The last card's id finds a stand-in when the element that opened
+  // the sheet is gone, e.g. a live update moved the card to another column.
+  const closeRef = useRef<HTMLButtonElement | null>(null)
+  const lastTaskId = useRef<string | null>(null)
+  useEffect(() => {
+    if (task) lastTaskId.current = task.id
+  }, [task])
+  useModalDialog({
+    open,
+    panelRef: sheetRef,
+    initialFocusRef: closeRef,
+    onClose,
+    fallbackFocus: () =>
+      lastTaskId.current === null
+        ? null
+        : document.querySelector<HTMLElement>(`[data-id="${CSS.escape(lastTaskId.current)}"]`),
+  })
 
   // v2.11.0 (opt-operator-assignment): a privileged token can assign a card to a
   // named agent (or release it). Reuses the sheet's Agent ID field as the target.
@@ -152,6 +172,12 @@ export default function TaskSheet({ task, onClose }: Props) {
           (viewport-fit=cover), so this top-0 sheet keeps its header clear. */}
       <aside
         ref={sheetRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="task-sheet-id task-sheet-title"
+        // Closed: out of the tab order and the a11y tree at once, as in
+        // BugReportDialog.
+        inert={!open ? true : undefined}
         className={[
           'fixed right-0 top-0 z-50 flex h-screen w-full max-w-md flex-col pt-[env(safe-area-inset-top,0px)]',
           'border-l border-line bg-surface transition-transform duration-200',
@@ -168,13 +194,14 @@ export default function TaskSheet({ task, onClose }: Props) {
                   {/* Identifier, not prose — one line, ellipsised, full value in
                       the tooltip. Same reasoning as TaskCard's header id. */}
                   <span
+                    id="task-sheet-id"
                     className="min-w-0 truncate font-mono text-xs tabular-nums text-ink tracking-wider"
                     title={task.id}
                   >
                     {task.id}
                   </span>
                 </div>
-                <h2 className="text-base font-semibold leading-snug text-ink break-words [overflow-wrap:anywhere]">
+                <h2 id="task-sheet-title" className="text-base font-semibold leading-snug text-ink break-words [overflow-wrap:anywhere]">
                   {decodeStored(task.title)}
                 </h2>
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -211,6 +238,7 @@ export default function TaskSheet({ task, onClose }: Props) {
                 </div>
               </div>
               <button
+                ref={closeRef}
                 onClick={onClose}
                 aria-label="Close"
                 className="p-1 font-mono text-xs text-muted hover:text-ink transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:flex pointer-coarse:items-center pointer-coarse:justify-center"

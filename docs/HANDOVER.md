@@ -221,13 +221,15 @@ dependencies (`dependencyGate`).
   `READY` always releases owner + lease (any caller) and a heartbeat on a
   `READY` card is refused (`409 not_claimed`). `DONE` keeps its owner.
 
-- **A lapsed lease is never renewed (v3.29.1).** Once `claim_expires_at` has
-  passed, swept or not, a single-card heartbeat (privileged callers included) or
-  a re-claim of the active card gets `409 not_lease_holder` with a recovery
-  `hint`. A log or `PATCH` is still accepted but renews neither this lease nor
+- **A lapsed lease in an active stage cannot be renewed (v3.29.1).** Once
+  `claim_expires_at` has passed, swept or not, a single-card heartbeat
+  (privileged callers included) or a re-claim gets `409 not_lease_holder` with a
+  recovery `hint`. A log or `PATCH` is still accepted but renews neither this lease nor
   the holder's others. Recovery: claim again from `READY` after the sweep, or an
-  operator `POST /:id/assign`. `BLOCKED` cards are exempt; leaving `BLOCKED` for
-  an active stage re-arms the lease.
+  operator `POST /:id/assign`. A `BLOCKED` card differs: a single-card heartbeat
+  or any `PATCH` by the holder renews its lapsed lease, and a `PATCH` to an
+  active stage re-arms the owner's lease. A log, a wait or the bulk heartbeat
+  does not.
 - **`claim_id` (v3.29.1).** Fresh on every claim, re-claim, assignment and
   hand-off to a different worker; kept across renewals; `null` when released.
   `POST /:id/logs` accepts `expected_claim_id` to pin a write to one claim.
@@ -275,7 +277,7 @@ Other reason-tagged `409`s (branch on `reason`):
 | `status_not_claimable` | not `READY` and not an active held card |
 | `claim_limit` | caller already at `KANBAN_MAX_CLAIMS_PER_AGENT` |
 | `not_claimed` | heartbeat on a task with no owner, or on a `READY` card |
-| `not_lease_holder` | heartbeat by a non-holder, non-privileged caller (no `hint`); heartbeat on a lapsed lease by its last holder or a privileged caller, or a re-claim of it by its last holder (these carry a `hint`); a declared `wait` from a caller who is not the live holder |
+| `not_lease_holder` | heartbeat by a non-holder, non-privileged caller (no `hint`); heartbeat on a lapsed lease (card not `BLOCKED`) by its last holder or a privileged caller, or a re-claim of it in an active stage by its last holder (these carry a `hint`); a declared `wait` from a caller who is not the live holder (no `hint`) |
 | `wait_budget_exhausted` | consecutive declared waits have used up `KANBAN_MAX_WAIT_MS`; nothing is written |
 | `claim_id_mismatch` | `expected_claim_id` on a log is not the card's current `claim_id`; nothing is written |
 
@@ -452,7 +454,7 @@ copy that leaves the volume. Marker file `<backup root>/.telegram-last-sent`.
   and the full record/logs/comments of any card the question names
   (`gatherTaskDetails`), then calls the configured provider. Caps:
   `KANBAN_ASK_DAILY_CAP`, `KANBAN_ASK_PER_IP_PER_HOUR`, plus a wrong-password
-  counter (`KANBAN_AUTH_RATE_LIMIT_PER_MIN`). It never mutates the board and never
+  counter (`KANBAN_AUTH_RATE_LIMIT_PER_MIN`; 10 when unset or `0`). It never mutates the board and never
   receives a board token; card text is redacted for credential-shaped strings
   unless `KANBAN_ASK_INCLUDE_LOGS=raw`; a failed live snapshot degrades to the
   static pack (`fallback: true`).
@@ -586,7 +588,7 @@ The bundled orchestrator skill (`skills/kanban/SKILL.md`) drives the board:
    `IN_PROGRESS`/`PLANNING`.
 3. **`PATCH` needs a fresh `expected_version`.** `claim`, `logs` and `heartbeat`
    each bump `version`, so re-`GET` the card before each `PATCH`.
-4. **Appending a log also bumps `version`** (and extends the holder's lease).
+4. **Appending a log also bumps `version`** (and extends the holder's lease while it is live).
 5. The **hosted board is the same API** — the same endpoints and rules, just over
    HTTPS at the live URL.
 
@@ -632,7 +634,7 @@ Plus the auth/storage/deploy keys the board needs in production, e.g.
 
 ## 13. Current state & next steps
 
-**Current release: `3.29.4`** (2026-12-22), merged to `main`, tagged `v3.29.4`
+**Current release: `3.29.5`** (2026-12-22), merged to `main`, tagged `v3.29.5`
 and published as a GitHub Release, with CI green on `main`. Railway redeploys
 from `main` once CI passes, so `/api/health` is the check for what the board is
 actually running — and since v3.9.5 its `deploy_drift` block answers that
@@ -693,10 +695,11 @@ previous build).
 | `3.27.0` | `lease_warning` event and the `agent-watch` helper. |
 | `3.28.0` | Strong red reserved for trouble; Blocked and Done stage icons. |
 | `3.29.0` | **Declared waits** (`wait`, `KANBAN_MAX_WAIT_MS`), `agent-watch --keepalive` and reconnect. |
-| `3.29.1` | A lapsed lease is never renewed; `claim_id` and `expected_claim_id`. |
+| `3.29.1` | A lapsed lease in an active stage can no longer be renewed; `claim_id` and `expected_claim_id`. |
 | `3.29.2` | Regression tests for `agent-watch` reconnect. |
 | `3.29.3` | Board search also matches the project name. |
 | `3.29.4` | Documentation only: every document brought in line with the shipped code, redundant copies removed. |
+| `3.29.5` | Accessibility: warning and dark accent text contrast, the task sheet as a modal dialog, reduced motion. |
 
 ### The one worth reading twice
 
@@ -748,7 +751,7 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
   `server/data`.
 - **`aboutContent.ts` trust counts must be bumped whenever a test is added.**
   `client/src/lib/about.test.mjs` counts the real suite sizes from the files and
-  fails if `TRUST_METRICS` drifts. As of v3.29.4 it declares `1482` server / `476`
+  fails if `TRUST_METRICS` drifts. As of v3.29.5 it declares `1482` server / `485`
   client (declarations in the files, so lower than the server runner's 1542), and the About hero and numbers strip read those values from the
   constant rather than repeating them in JSX.
 - **The reaper returns cards to `READY`, but some comments/changelog wording still
@@ -787,4 +790,4 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 
 ---
 
-*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-22 for v3.29.4.*
+*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-22 for v3.29.5.*
