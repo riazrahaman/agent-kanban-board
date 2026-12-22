@@ -27,6 +27,7 @@ const DESCRIPTIONS = {
   'KANBAN_CLAIM_TTL_MS': 'Lease TTL for a claimed task (default 600000)',
   'KANBAN_HOLDER_WRITE_RENEWS_ALL': 'Renew the leases on all other cards the holder has whenever it writes to one card. On by default; only 0 or false (any case) turns it off, so off or no leaves it on',
   'KANBAN_MAX_CLAIMS_PER_AGENT': 'Cap on active claims one agent may hold at once (0/unset = unlimited; privileged roles exempt)',
+  'KANBAN_MAX_RECLAIMS': 'Consecutive reclaims before the circuit breaker parks a card in BLOCKED (default 3; 0 disables; invalid/negative falls back to 3)',
   'KANBAN_MAX_LEASE_MS': 'Upper bound for a per-task lease window in ms (default 7200000)',
   'KANBAN_MAX_WAIT_MS': 'Total budget in ms for a chain of consecutive holder-declared waits (POST /tasks/:id/logs wait), from the first wait; each wait is clamped to it, then waits get 409 wait_budget_exhausted; 0 disables declared waits (default 7200000)',
   'KANBAN_MIN_LEASE_MS': 'Lower bound for a per-task lease window in ms (default 60000)',

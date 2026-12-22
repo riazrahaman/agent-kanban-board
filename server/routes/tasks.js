@@ -621,6 +621,37 @@ router.post('/:id/assign', asyncHandler(async (req, res) => {
   res.status(200).json(store.withStallFields(result.task));
 }));
 
+/**
+ * Privileged unblock endpoint: moves a BLOCKED card to READY, resets
+ * `consecutive_reclaims` to 0, releases any stale owner/lease/claim, and keeps
+ * `block_kind`, `block_recurrences`, and `block_escalated` until DONE.
+ */
+router.post('/:id/unblock', asyncHandler(async (req, res) => {
+  const guard = resolveExpectedVersion(req);
+  const result = await store.unblockTask(req.params.id, {
+    caller: req.caller || {},
+    project: resolveProjectFromReq(req),
+    reason: req.body?.reason ?? req.body?.note,
+    ...(guard || {}),
+  });
+  if (result.error) {
+    if (result.status === 409 && result.details) {
+      return res.status(409).json({
+        error: result.error,
+        details: result.details,
+        currentVersion: result.details.expected,
+        status: 409,
+      });
+    }
+    logWarn('rejection', `POST /api/tasks/${req.params.id}/unblock: ${result.status} ${result.error}`);
+    return res.status(result.status).json({
+      error: result.error,
+      ...(result.reason ? { reason: result.reason } : {}),
+    });
+  }
+  res.status(200).json(store.withStallFields(result.task));
+}));
+
 // --- §2.4 lease heartbeat ------------------------------------------------
 /**
  * §2.4 POST /api/tasks/:id/heartbeat — renew the lease on a held task. The

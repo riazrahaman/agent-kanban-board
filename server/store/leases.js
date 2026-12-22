@@ -76,6 +76,21 @@ export function getProgressStallMs() {
 }
 
 /**
+ * Reclaim circuit-breaker threshold (KANBAN_MAX_RECLAIMS, default 3).
+ * Once `consecutive_reclaims` reaches this limit, the reaper parks the card in
+ * BLOCKED instead of returning it to READY. `0` disables the circuit breaker.
+ * Invalid, negative, or non-integer values fall back to the default (3).
+ */
+export function getMaxReclaims() {
+  const raw = process.env.KANBAN_MAX_RECLAIMS;
+  if (raw === undefined || raw === null) return 3;
+  const trimmed = String(raw).trim();
+  if (trimmed === '') return 3;
+  const n = Number(trimmed);
+  return Number.isInteger(n) && n >= 0 ? n : 3;
+}
+
+/**
  * Stage-decision stall window (docs/BOARD-LEASE-STALL-DEFECT.md, option 6.1).
  * IN_REVIEW and VALIDATION mean "work is committed, a decision is pending" —
  * the same category as READY_TO_SHIP, which the sweep already exempts. The
@@ -512,34 +527,78 @@ export function isoFromMs(ms) {
     }
     const fromAgent = task.assigned_agent;
     const candidate = structuredClone(task);
-    candidate.status = STATUSES.READY;
     candidate.assigned_agent = null;
     candidate.claim_id = null; // v3.29.1
     candidate.claim_expires_at = null;
     candidate.claim_lease_ms = null;
     clearWait(candidate);
     candidate.reclaim_count = (Number.isInteger(task.reclaim_count) ? task.reclaim_count : 0) + 1;
+    const nextConsecutive = (Number.isInteger(task.consecutive_reclaims) && task.consecutive_reclaims >= 0
+      ? task.consecutive_reclaims
+      : 0) + 1;
+    candidate.consecutive_reclaims = nextConsecutive;
+
+    // Circuit breaker: per-card max_retries overrides global KANBAN_MAX_RECLAIMS.
+    // A limit of 0 disables the breaker. At limit, park in BLOCKED instead of READY.
+    const hasCardLimit = Number.isInteger(task.max_retries) && task.max_retries >= 0;
+    const effectiveLimit = hasCardLimit ? task.max_retries : getMaxReclaims();
+    const tripped = effectiveLimit > 0 && nextConsecutive >= effectiveLimit;
+
+    if (tripped) {
+      candidate.status = STATUSES.BLOCKED;
+      // Repeated progress stalls typically need human input/clarification;
+      // repeated lease expirations or orphan normalizations are treated as transient.
+      candidate.block_kind = reason === 'progress_stalled' ? 'needs_input' : 'transient';
+      const nextRecurrences = (Number.isInteger(task.block_recurrences) && task.block_recurrences >= 0
+        ? task.block_recurrences
+        : 0) + 1;
+      candidate.block_recurrences = nextRecurrences;
+      candidate.block_escalated = nextRecurrences >= 2;
+    } else {
+      candidate.status = STATUSES.READY;
+    }
+
     candidate.updated = isoFromMs(nowMs);
     candidate.version = nextVersionFor(task);
     if (!Array.isArray(candidate.agent_logs)) candidate.agent_logs = [];
-    candidate.agent_logs.push({
-      timestamp: candidate.updated,
-      message: !fromAgent
-        ? 'Task had no owner — reclaimed to READY by system normalizer.'
-        : (reason === 'progress_stalled'
-          ? 'PROGRESS STALLED — task reclaimed to READY by system reaper.'
-          : (reason === 'lease_expired'
-            ? 'LEASE EXPIRED — task reclaimed to READY by system reaper.'
-            : `Task reclaimed to READY by system (${reason}).`)),
-      agent_id: 'system',
-      reason: !fromAgent ? reason : (reason || 'lease_expired'),
-      reclaimed_from: fromAgent,
-      // Lease state at reclaim time: a progress_stalled reclaim can fire while
-      // the lease is still live, and without these fields the log cannot show
-      // that (docs/BOARD-LEASE-STALL-DEFECT.md section 7).
-      claim_expires_at: task.claim_expires_at ?? null,
-      last_progress_at: task.last_progress_at ?? null,
-    });
+    if (tripped) {
+      candidate.agent_logs.push({
+        timestamp: candidate.updated,
+        message:
+          `CIRCUIT BREAKER TRIPPED (${nextConsecutive}/${effectiveLimit} consecutive reclaims, ` +
+          `recurrence #${candidate.block_recurrences}${candidate.block_escalated ? ', ESCALATED' : ''}) — ` +
+          `task parked in BLOCKED (block_kind=${candidate.block_kind}) after ${reason}.`,
+        agent_id: 'system',
+        reason: 'circuit_breaker_tripped',
+        reclaim_reason: !fromAgent ? reason : (reason || 'lease_expired'),
+        block_kind: candidate.block_kind,
+        consecutive_reclaims: nextConsecutive,
+        block_recurrences: candidate.block_recurrences,
+        block_escalated: candidate.block_escalated,
+        reclaimed_from: fromAgent,
+        claim_expires_at: task.claim_expires_at ?? null,
+        last_progress_at: task.last_progress_at ?? null,
+      });
+    } else {
+      candidate.agent_logs.push({
+        timestamp: candidate.updated,
+        message: !fromAgent
+          ? 'Task had no owner — reclaimed to READY by system normalizer.'
+          : (reason === 'progress_stalled'
+            ? 'PROGRESS STALLED — task reclaimed to READY by system reaper.'
+            : (reason === 'lease_expired'
+              ? 'LEASE EXPIRED — task reclaimed to READY by system reaper.'
+              : `Task reclaimed to READY by system (${reason}).`)),
+        agent_id: 'system',
+        reason: !fromAgent ? reason : (reason || 'lease_expired'),
+        reclaimed_from: fromAgent,
+        // Lease state at reclaim time: a progress_stalled reclaim can fire while
+        // the lease is still live, and without these fields the log cannot show
+        // that (docs/BOARD-LEASE-STALL-DEFECT.md section 7).
+        claim_expires_at: task.claim_expires_at ?? null,
+        last_progress_at: task.last_progress_at ?? null,
+      });
+    }
 
     // KB-05: persist first, then mutate memory, then notify.
     await persistApplied(getStorage(candidate.project).saveTask(candidate, projectBucket(candidate.project, candidate)), candidate,
@@ -557,7 +616,22 @@ export function isoFromMs(ms) {
         { kind: 'reclaimed', actor: 'system', reason, prevTask: task, ts: nowMs },
       ]]),
     });
-    return { task: candidate, status: 200, reclaimed: true, reclaimed_from: fromAgent };
+    if (tripped) {
+      emitTaskSignal({
+        kind: 'circuit_breaker_tripped',
+        task: candidate,
+        actor: 'system',
+        reason: `${candidate.block_kind}:${reason}`,
+        ts: nowMs,
+      });
+    }
+    return {
+      task: candidate,
+      status: 200,
+      reclaimed: true,
+      reclaimed_from: fromAgent,
+      ...(tripped ? { tripped: true, block_kind: candidate.block_kind } : {}),
+    };
   }
 
   /**

@@ -28,6 +28,49 @@ export function validatePriority(priority) {
   return null;
 }
 
+/**
+ * Typed reason a task is parked in BLOCKED. Keeping `'scheduled'` in the enum
+ * lets scheduled-wakeup parking reuse the same validation path without a
+ * second schema change.
+ */
+export const BLOCK_KINDS = Object.freeze([
+  'dependency',
+  'needs_input',
+  'capability',
+  'transient',
+  'scheduled',
+]);
+export const BLOCK_KIND_SET = new Set(BLOCK_KINDS);
+
+/**
+ * Validates `block_kind`: absent/null/empty is valid (means null); any other
+ * value must be one of BLOCK_KINDS (case-insensitive).
+ * Returns an error message or null when valid.
+ */
+export function validateBlockKind(blockKind) {
+  if (blockKind === undefined || blockKind === null || blockKind === '') return null;
+  if (typeof blockKind !== 'string') {
+    return `block_kind must be one of: ${BLOCK_KINDS.join(', ')} or null`;
+  }
+  if (!BLOCK_KIND_SET.has(blockKind.trim().toLowerCase())) {
+    return `block_kind must be one of: ${BLOCK_KINDS.join(', ')} or null`;
+  }
+  return null;
+}
+
+/**
+ * Validates per-card `max_retries`: absent/null uses global KANBAN_MAX_RECLAIMS;
+ * 0 disables the circuit breaker for that card; positive integers override it.
+ * Returns an error message or null when valid.
+ */
+export function validateMaxRetries(maxRetries) {
+  if (maxRetries === undefined || maxRetries === null) return null;
+  if (typeof maxRetries !== 'number' || !Number.isInteger(maxRetries) || maxRetries < 0) {
+    return 'max_retries must be a non-negative integer or null';
+  }
+  return null;
+}
+
 // BUG-05 (v2.5.8) input bounds. Live data peaks at ~108-char titles and
 // ~2.5k descriptions, and a metadata blob under 1 KB; these caps are generous
 // yet stop an unbounded payload from being copied into every partition rewrite
