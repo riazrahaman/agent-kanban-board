@@ -529,6 +529,14 @@ router.patch('/:id', asyncHandler(async (req, res) => {
          status: 409,
           });
     }
+    if (result.status === 409 && result.error === 'pr_contract_failed') {
+      return res.status(409).json({
+        error: result.error,
+        code: result.code,
+        receipt: result.receipt,
+        status: 409,
+      });
+    }
     return res.status(result.status).json({ error: result.error, ...(result.reason === 'outcome_unknown' ? { reason: result.reason } : {}) });
       }
   res.status(200).json(store.withStallFields(result.task));

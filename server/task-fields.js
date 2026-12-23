@@ -8,6 +8,8 @@
  * re-exports the symbols below so existing importers are unaffected.
  */
 
+export { validateScheduledUntil } from './scheduledWake.js';
+
 export const PRIVILEGED_ROLE_SET = new Set(['runner', 'system', 'human', 'admin']);
 
 export function isPrivilegedRole(role) {
@@ -238,3 +240,8 @@ export function callerIsPrivileged(caller) {
     ? isPrivilegedRole(caller.role)
     : caller.privileged === true;
 }
+
+export {
+  validateCompletionContract,
+  validatePublishedPr,
+} from './prCompletionContract.js';

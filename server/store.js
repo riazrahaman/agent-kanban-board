@@ -72,6 +72,8 @@ import {
   migrateStageHarnessKeys,
   taskMatchesHarness,
 } from './store/attribution.js';
+import { checkHandoffEvidence, checkCreatedCards } from './handoffGuard.js';
+import { recordClosedRun, finalizeCandidateRuns } from './runLedger.js';
 export { taskMatchesHarness };
 
 
@@ -361,6 +363,7 @@ export async function loadStore() {
     if (t.reclaim_count === undefined) t.reclaim_count = 0;
     // Reclaim circuit-breaker fields: total on legacy records.
     if (t.block_kind === undefined) t.block_kind = null;
+    if (t.scheduled_until === undefined) t.scheduled_until = null;
     if (!Number.isInteger(t.consecutive_reclaims) || t.consecutive_reclaims < 0) t.consecutive_reclaims = 0;
     if (!Number.isInteger(t.block_recurrences) || t.block_recurrences < 0) t.block_recurrences = 0;
     if (typeof t.block_escalated !== 'boolean') t.block_escalated = t.block_recurrences >= 2;
@@ -581,6 +584,10 @@ export async function createTask(data = {}, projectArg, { caller = {} } = {}) {
     if (maxRetriesError) {
       return { error: maxRetriesError, status: 400 };
     }
+    const scheduledUntilCheck = validateScheduledUntil(data.scheduled_until, nowFn());
+    if (!scheduledUntilCheck.ok) {
+      return { error: scheduledUntilCheck.message, status: scheduledUntilCheck.status };
+    }
     // BUG-05 (v2.5.8): bound the prose fields. Live data tops out near a
     // 100-char title and a 2.5k description; these caps leave generous
     // headroom while refusing a 90k-char title that would bloat every
@@ -598,6 +605,14 @@ export async function createTask(data = {}, projectArg, { caller = {} } = {}) {
     const metadataError = validateMetadata(data.metadata);
     if (metadataError) {
       return { error: metadataError, status: 400 };
+    }
+    const completionContractError = validateCompletionContract(data.completion_contract);
+    if (completionContractError) {
+      return { error: completionContractError, status: 400 };
+    }
+    const publishedPrError = validatePublishedPr(data.published_pr);
+    if (publishedPrError) {
+      return { error: publishedPrError, status: 400 };
     }
 
     // Project resolution: body.project > body.workspace_id (alias) > query/header arg.
@@ -690,6 +705,8 @@ export async function createTask(data = {}, projectArg, { caller = {} } = {}) {
       // v2.11.0 (opt-milestones): nullable grouping label; same shared shape
       // rule as `branch`. Absent on legacy cards (backfilled to null on read).
       milestone: toMilestone(data.milestone),
+      completion_contract: normalizeCompletionContract(data.completion_contract),
+      published_pr: normalizePublishedPr(data.published_pr),
       depends_on: Array.isArray(data.depends_on) ? data.depends_on : [],
       round: data.round,
       issues: Array.isArray(data.issues) ? data.issues.map((i) => escapeHtml(i)) : [],
@@ -712,7 +729,8 @@ export async function createTask(data = {}, projectArg, { caller = {} } = {}) {
       // Reclaim circuit-breaker fields: counters/flag are strictly server-owned.
       block_kind: typeof data.block_kind === 'string' && data.block_kind.trim() !== ''
         ? data.block_kind.trim().toLowerCase()
-        : null,
+        : (status === STATUSES.BLOCKED && scheduledUntilCheck.value !== null ? 'scheduled' : null),
+      scheduled_until: scheduledUntilCheck.value,
       consecutive_reclaims: 0,
       block_recurrences: 0,
       block_escalated: false,
@@ -762,7 +780,65 @@ const STAGE_OWNER_ROLE = {
  * `project` scopes the lookup; the task's own project is used when unspecified.
  * `project` itself is not mutable (400).
  */
-export async function patchTask(id, patch, { caller = {}, project: projectArg } = {}) {
+export async function patchTask(id, patch, { caller = {}, project: projectArg, fetchImpl, githubToken } = {}) {
+  // Pre-lock PR completion contract check: READY_TO_SHIP -> DONE with a
+  // non-local `completion_contract` performs outbound GitHub API verification
+  // strictly OUTSIDE withMutationLock so slow/stalled network I/O never blocks
+  // unrelated board mutations.
+  let prVerification = null;
+  if (patch && typeof patch === 'object' && 'status' in patch) {
+    const peek = getTask(id, projectArg);
+    const nextStatus = normalizeStatus(patch.status);
+    const role = effectiveTransitionRole(caller);
+    if (
+      peek &&
+      peek.status === STATUSES.READY_TO_SHIP &&
+      nextStatus === STATUSES.DONE &&
+      !('project' in patch) &&
+      !('role' in patch) &&
+      !versionConflict(peek, patch.expected_version) &&
+      canTransition(peek.status, nextStatus) &&
+      canRoleTransition(role, peek.status, nextStatus)
+    ) {
+      if ('completion_contract' in patch) {
+        const err = validateCompletionContract(patch.completion_contract);
+        if (err) return { error: err, status: 400 };
+      }
+      if ('published_pr' in patch) {
+        const err = validatePublishedPr(patch.published_pr);
+        if (err) return { error: err, status: 400 };
+      }
+      const effectiveContract = 'completion_contract' in patch
+        ? normalizeCompletionContract(patch.completion_contract)
+        : normalizeCompletionContract(peek.completion_contract);
+      const effectivePublishedPr = 'published_pr' in patch
+        ? normalizePublishedPr(patch.published_pr)
+        : normalizePublishedPr(peek.published_pr);
+
+      if (effectiveContract !== LOCAL_ONLY_CONTRACT) {
+        const receipt = await verifyPrCompletionContract({
+          contract: effectiveContract,
+          publishedPr: effectivePublishedPr,
+          fetchImpl,
+          token: githubToken,
+        });
+        if (!receipt.ok) {
+          return {
+            error: 'pr_contract_failed',
+            code: receipt.code,
+            receipt,
+            status: 409,
+          };
+        }
+        prVerification = {
+          contract: effectiveContract,
+          publishedPr: effectivePublishedPr,
+          receipt,
+        };
+      }
+    }
+  }
+
   return withMutationLock(async () => {
     const task = getTask(id, projectArg);
     if (!task) return { error: 'Task not found', status: 404 };
@@ -786,6 +862,28 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
     const conflict = versionConflict(task, patch.expected_version);
     if (conflict) return conflict;
 
+    // Re-verify that the card's status and PR contract inputs did not change
+    // while verification ran outside the lock.
+    if (prVerification) {
+      const currentContract = 'completion_contract' in patch
+        ? normalizeCompletionContract(patch.completion_contract)
+        : normalizeCompletionContract(task.completion_contract);
+      const currentPublishedPr = 'published_pr' in patch
+        ? normalizePublishedPr(patch.published_pr)
+        : normalizePublishedPr(task.published_pr);
+      if (
+        task.status !== STATUSES.READY_TO_SHIP ||
+        currentContract !== prVerification.contract ||
+        currentPublishedPr !== prVerification.publishedPr
+      ) {
+        return {
+          error: 'pr_contract_failed',
+          code: 'contract_changed',
+          status: 409,
+        };
+      }
+    }
+
     const candidate = structuredClone(task);
     // v3.8.0 Phase 2: caller.role only — the `|| patch.role` fallback is gone.
     // A body can no longer confer the role that gates KB-02 transitions.
@@ -799,6 +897,29 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
        // after this write commits. The pre-write status is the live task's status
        // (updateInMemoryTask has not run yet, so `task` still carries the old one).
     const wasStatus = task.status;
+    if (patch && typeof patch === 'object' && 'created_cards' in patch) {
+      const cardCheck = checkCreatedCards({
+        project: task.project,
+        createdCards: patch.created_cards,
+        taskExists: (p, cardId) => index.has(compositeKey(p, cardId)),
+      });
+      if (!cardCheck.ok) {
+        emitAudit({
+          ts: new Date().toISOString(),
+          kind: 'handoff_rejected',
+          project: task.project,
+          task,
+          actor: caller?.agent_id || caller?.agentId || 'anon',
+          reason: cardCheck.code,
+        });
+        return {
+          error: cardCheck.message,
+          status: cardCheck.status,
+          reason: cardCheck.code,
+          ...(cardCheck.missing ? { missing: cardCheck.missing } : {}),
+        };
+      }
+    }
     // v3.29.1: one lease clock reading for the whole PATCH, taken under the
     // mutation lock. A lease whose claim_expires_at has passed is LAPSED even
     // before the reaper sweeps it, and no write by its former holder may renew
@@ -848,6 +969,27 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
             unresolved_dependencies: gate.unresolved,
           };
         }
+      }
+      const evidenceCheck = checkHandoffEvidence({
+        task,
+        from: wasStatus,
+        to: nextStatus,
+        patch,
+      });
+      if (!evidenceCheck.ok) {
+        emitAudit({
+          ts: new Date().toISOString(),
+          kind: 'handoff_rejected',
+          project: task.project,
+          task,
+          actor: caller?.agent_id || caller?.agentId || 'anon',
+          reason: evidenceCheck.code,
+        });
+        return {
+          error: evidenceCheck.message,
+          status: evidenceCheck.status,
+          reason: evidenceCheck.code,
+        };
       }
       candidate.status = nextStatus;
 
@@ -920,6 +1062,27 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
       if (wasStatus === STATUSES.BLOCKED && nextStatus === STATUSES.READY) {
         candidate.consecutive_reclaims = 0;
       }
+
+      // Additive per-claim run history ledger: record closed claim attempt on
+      // DONE, release/demotion (claim_id cleared), or hand-off (claim_id rotated).
+      if (nextStatus !== wasStatus && task.claim_id) {
+        let runOutcome = null;
+        if (nextStatus === STATUSES.DONE) {
+          runOutcome = 'done';
+        } else if (candidate.claim_id === null) {
+          runOutcome = 'released';
+        } else if (candidate.claim_id !== task.claim_id) {
+          runOutcome = 'handed_off';
+        }
+        if (runOutcome) {
+          recordClosedRun(candidate, task, {
+            outcome: runOutcome,
+            to: nextStatus,
+            endedAtMs: nowMs,
+            error: null,
+          });
+        }
+      }
      }
 
      // §2.8: anchor completion time on the transition into DONE. COR-07: a
@@ -957,6 +1120,26 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
       if (maxRetriesError) return { error: maxRetriesError, status: 400 };
       candidate.max_retries = patch.max_retries === undefined ? null : patch.max_retries;
     }
+    if ('scheduled_until' in patch) {
+      if (!callerIsPrivileged(caller)) {
+        return { error: 'Forbidden: privileged role required to set scheduled_until', status: 403 };
+      }
+      const scheduledUntilCheck = validateScheduledUntil(patch.scheduled_until, nowMs);
+      if (!scheduledUntilCheck.ok) {
+        return { error: scheduledUntilCheck.message, status: scheduledUntilCheck.status };
+      }
+      candidate.scheduled_until = scheduledUntilCheck.value;
+    }
+    // Moving a card to BLOCKED with scheduled_until set defaults block_kind to
+    // 'scheduled' unless an explicit block_kind is already set or provided.
+    if (
+      candidate.status === STATUSES.BLOCKED &&
+      candidate.scheduled_until &&
+      !('block_kind' in patch) &&
+      !candidate.block_kind
+    ) {
+      candidate.block_kind = 'scheduled';
+    }
 
     const allowed = [
       'title',
@@ -964,6 +1147,8 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
       'priority',
       'branch',
       'milestone',
+      'completion_contract',
+      'published_pr',
       'depends_on',
       'round',
       'issues',
@@ -1016,6 +1201,14 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
           const milestoneError = validateLabelLength('milestone', patch[key], MAX_MILESTONE_LEN);
           if (milestoneError) return { error: milestoneError, status: 400 };
           candidate[key] = toMilestone(patch[key]);
+        } else if (key === 'completion_contract') {
+          const contractError = validateCompletionContract(patch[key]);
+          if (contractError) return { error: contractError, status: 400 };
+          candidate[key] = normalizeCompletionContract(patch[key]);
+        } else if (key === 'published_pr') {
+          const prError = validatePublishedPr(patch[key]);
+          if (prError) return { error: prError, status: 400 };
+          candidate[key] = normalizePublishedPr(patch[key]);
         } else if (key === 'depends_on') {
           // BUG-05 (v2.5.8): same shape rule as createTask — a bare string is
           // rejected rather than silently dropped.
@@ -1063,6 +1256,25 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
     candidate.last_progress_at = candidate.updated;
     // v3.29.0: a PATCH is not a wait, so it ends any declared wait.
     clearWait(candidate);
+
+    // Record compact PR completion contract receipt when READY_TO_SHIP -> DONE
+    // passed exact-head GitHub CI verification outside the mutation lock.
+    if (prVerification && prVerification.receipt && !prVerification.receipt.skipped) {
+      const r = prVerification.receipt;
+      candidate.metadata = {
+        ...(candidate.metadata && typeof candidate.metadata === 'object' && !Array.isArray(candidate.metadata)
+          ? candidate.metadata
+          : {}),
+        pr_contract_receipt: r,
+      };
+      if (!Array.isArray(candidate.agent_logs)) candidate.agent_logs = [];
+      candidate.agent_logs.push({
+        timestamp: candidate.updated,
+        message: `PR completion contract verified for ${r.repo}#${r.pr_number} at head ${r.head_sha} (${r.required_checks.length} required check(s) passed).`,
+        agent_id: caller?.agent_id || caller?.agentId || 'system',
+        ...logAttribution(caller),
+      });
+    }
 
     // §2.4: ANY committed write by the lease HOLDER is proof of life, so extend
     // the lease — not only POST /logs. A holder that PATCHes a status transition
@@ -1115,6 +1327,7 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
       !leaseLapsedAt(candidate, nowMs)
       ? caller.agent_id
       : null;
+    await finalizeCandidateRuns(candidate);
     const siblingKeys = await persistHolderWrite(candidate, renewFor, nowMs);
     for (const key of siblingKeys) {
       semantic.set(key, { kind: 'renewed', actor: caller.agent_id, reason: 'lease_renewed_holder_write' });
@@ -1156,6 +1369,14 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
 // ENH-11 (v2.10.0): pure field validation + priority ranking live in
 // ./task-fields.js. Re-exported so existing importers are unaffected.
 import {
+  LOCAL_ONLY_CONTRACT,
+  validateCompletionContract,
+  validatePublishedPr,
+  normalizeCompletionContract,
+  normalizePublishedPr,
+  verifyPrCompletionContract,
+} from './prCompletionContract.js';
+import {
   PRIVILEGED_ROLE_SET,
   isPrivilegedRole,
   callerIsPrivileged,
@@ -1167,6 +1388,7 @@ import {
   BLOCK_KIND_SET,
   validateBlockKind,
   validateMaxRetries,
+  validateScheduledUntil,
   MAX_TITLE_LEN,
   MAX_DESCRIPTION_LEN,
   MAX_METADATA_BYTES,
@@ -1191,12 +1413,15 @@ export {
   BLOCK_KIND_SET,
   validateBlockKind,
   validateMaxRetries,
+  validateScheduledUntil,
   MAX_TITLE_LEN,
   MAX_DESCRIPTION_LEN,
   MAX_METADATA_BYTES,
   validateDependsOn,
   validateMetadata,
   priorityRank,
+  validateCompletionContract,
+  validatePublishedPr,
 };
 
 /**
@@ -1678,6 +1903,17 @@ export async function unblockTask(id, { caller = {}, project: projectArg, expect
     });
     setLastActor(candidate, caller, actor);
 
+    // Additive per-claim run history ledger: record closed claim on release.
+    if (task.claim_id) {
+      recordClosedRun(candidate, task, {
+        outcome: 'released',
+        to: STATUSES.READY,
+        endedAtMs: nowMs,
+        error: safeReason,
+      });
+      await finalizeCandidateRuns(candidate);
+    }
+
     await persistApplied(
       getStorage(candidate.project).saveTask(candidate, projectBucket(candidate.project, candidate)),
       candidate,
@@ -2051,6 +2287,17 @@ export async function assignTask(id, agentId, { caller = {}, project: projectArg
       ...logAttribution(caller),
     });
     setLastActor(candidate, caller, actor);
+
+    // Additive per-claim run history ledger: record closed claim on release or reassignment.
+    if (task.claim_id) {
+      recordClosedRun(candidate, task, {
+        outcome: release ? 'released' : 'handed_off',
+        to: candidate.status,
+        endedAtMs: nowMs,
+        error: null,
+      });
+      await finalizeCandidateRuns(candidate);
+    }
 
     await persistApplied(getStorage(candidate.project).saveTask(candidate, projectBucket(candidate.project, candidate)), candidate,
       { kind: release ? 'updated' : 'claimed', actor, reason: release ? 'unassigned' : 'assigned', prevTask: task });

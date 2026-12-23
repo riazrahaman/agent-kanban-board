@@ -10,6 +10,7 @@
 import { tasks, archive, aggregatesDirty, markAggregatesClean } from './core.js';
 import { STATUSES, VALID_STATUS_LIST } from '../state-machine.js';
 import { defaultProjectName, isValidProjectId } from '../task-identity.js';
+import { summarizeRunsByHarness } from '../runLedger.js';
 
 let cachedSummaries = null;   // sorted array result of getProjectSummaries()
 let cachedMetricBases = null; // Map<project, baseMetric> (counts + sorted cycles)
@@ -240,6 +241,10 @@ export function getMetrics(project) {
   const projects = bases
     .map((m) => {
       const agents = [...(liveAgents.get(m.project) || [])].sort();
+      const projectTasks = [
+        ...tasks.filter((t) => t.project === m.project),
+        ...((archive[m.project] || []).map((t) => ({ ...t, project: t.project || m.project }))),
+      ];
       return {
         project: m.project,
         task_count: m.task_count,
@@ -257,6 +262,7 @@ export function getMetrics(project) {
           conflicts: contentionCounts.get(m.project) || 0,
           since: contentionSince,
         },
+        runs_by_harness: summarizeRunsByHarness(projectTasks),
       };
     })
     .sort((a, b) => a.project.localeCompare(b.project));
@@ -267,6 +273,12 @@ export function getMetrics(project) {
   // (already-computed, already-sorted) cycle time.
   const allAgents = new Set();
   for (const a of liveAgents.values()) for (const x of a) allAgents.add(x);
+  const scopedAllTasks = [
+    ...(scope !== null ? tasks.filter((t) => t.project === scope) : tasks),
+    ...(scope !== null
+      ? (archive[scope] || [])
+      : Object.values(archive).flat()),
+  ];
 
   const sum = (key) => projects.reduce((acc, m) => acc + m[key], 0);
   const aggregate = {
@@ -289,6 +301,7 @@ export function getMetrics(project) {
       conflicts: projects.reduce((acc, m) => acc + m.claim_contention.conflicts, 0),
       since: contentionSince,
     },
+    runs_by_harness: summarizeRunsByHarness(scopedAllTasks),
   };
 
   return { generated_at: new Date().toISOString(), scope, projects, aggregate };
