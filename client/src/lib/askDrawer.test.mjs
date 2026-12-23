@@ -116,13 +116,37 @@ test('SafeMarkdown renders a pure React subset without raw HTML injection', () =
   assert.match(markdownSource, /<strong\b/)
 })
 
-test('AskDrawer implements password gate, multi-turn controls, citations, verification badge, and Go deeper', () => {
+test('AskDrawer implements compact floating popover, quick-action toolbar, follow-up chips, and single-row composer', () => {
   assert.match(drawerSource, /role="dialog"/)
-  assert.match(drawerSource, /aria-modal="true"/)
-  assert.match(drawerSource, /Owner-only assistant/)
-  assert.match(drawerSource, /Clear chat/)
-  assert.match(drawerSource, /Go deeper →/)
+  assert.match(drawerSource, /aria-modal="false"/)
+  // Compact bottom-right popover on desktop, no desktop backdrop.
+  assert.match(drawerSource, /sm:right-4/)
+  assert.match(drawerSource, /sm:bottom-16/)
+  assert.match(drawerSource, /sm:w-\[23rem\]/)
+  assert.match(drawerSource, /sm:h-\[32rem\]/)
+  assert.match(drawerSource, /data-testid="ask-drawer-backdrop"[\s\S]*?sm:hidden/)
+  // Compact header controls.
+  assert.match(drawerSource, />\s*Clear\s*</)
+  assert.match(drawerSource, />\s*Lock\s*</)
+  assert.match(drawerSource, />\s*×\s*</)
+  // Quick-action toolbar.
+  assert.match(drawerSource, /data-testid="ask-quick-toolbar"/)
+  assert.match(drawerSource, />\s*Project\s*</)
+  assert.match(drawerSource, />\s*Status\s*</)
+  assert.match(drawerSource, />\s*Blocked\s*</)
+  // Inline follow-up chips beneath the latest assistant message.
+  assert.match(drawerSource, /data-testid="ask-followup-chips"/)
+  assert.match(drawerSource, />\s*Simpler\s*</)
+  assert.match(drawerSource, />\s*Go deeper\s*</)
+  assert.match(drawerSource, />\s*Example\s*</)
   assert.match(drawerSource, /mode:\s*'deep'|sendQuestion\(msg\.question!,\s*'deep'\)/)
+  // Single-row composer.
+  assert.match(drawerSource, /type="text"/)
+  assert.match(drawerSource, /placeholder="Ask a question…"/)
+  assert.match(drawerSource, /'Send'/)
+  assert.doesNotMatch(drawerSource, /<textarea\b/)
+  // Password gate, badges, citations, markdown, Escape.
+  assert.match(drawerSource, /Owner-only assistant/)
   assert.match(drawerSource, /fast-path/)
   assert.match(drawerSource, /Couldn&apos;t double-check this answer/)
   assert.match(drawerSource, /SafeMarkdown/)
@@ -130,8 +154,9 @@ test('AskDrawer implements password gate, multi-turn controls, citations, verifi
   assert.match(drawerSource, /Escape/)
 })
 
-test('App.tsx mounts AskDrawer and a dock button, and About CTA opens the drawer', () => {
+test('App.tsx mounts AskDrawer with projects list and a dock button, and About CTA opens the drawer', () => {
   assert.match(appSource, /<AskDrawer\b/)
+  assert.match(appSource, /projects=\{projectNames\}/)
   assert.match(appSource, /data-testid="ask-dock-button"/)
   assert.match(aboutAskSource, /Open Ask chat →/)
   assert.match(aboutAskSource, /export function AskArchitectureFigure/)

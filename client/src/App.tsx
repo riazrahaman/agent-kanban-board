@@ -540,6 +540,8 @@ export default function App() {
   const harnesses = useMemo(() => collectHarnesses(tasks), [tasks])
   const harnessFilter = harnesses.includes(harnessFilterRaw) ? harnessFilterRaw : 'all'
 
+  const projectNames = useMemo(() => projects.map((p) => p.project), [projects])
+
   const assignees = useMemo(() => {
     const set = new Set<string>()
     for (const t of tasks) {
@@ -1355,20 +1357,23 @@ export default function App() {
          </ErrorBoundary>
        </main>
 
-       {askConfig?.enabled && !askOpen && (
+       {askConfig?.enabled && (
          <button
            type="button"
-           onClick={() => setAskOpen(true)}
-           aria-label="Open Ask the Board chat"
+           onClick={() => setAskOpen((prev) => !prev)}
+           aria-label={askOpen ? 'Close Ask the Board chat' : 'Open Ask the Board chat'}
+           aria-expanded={askOpen}
            data-testid="ask-dock-button"
            className={`fixed right-4 z-30 inline-flex items-center gap-2 border border-ink bg-surface px-3.5 py-2 font-mono text-[11px] font-medium uppercase tracking-wider text-ink transition-colors hover:bg-muted-bg pointer-coarse:min-h-11 ${
+             askOpen ? 'hidden sm:inline-flex ' : ''
+           }${
              view === 'about'
                ? 'bottom-16 max-md:pointer-coarse:bottom-[calc(9rem+env(safe-area-inset-bottom,0px))]'
                : 'bottom-4 max-md:pointer-coarse:bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))]'
            }`}
          >
            <span className="inline-block h-2 w-2 bg-live" aria-hidden="true" />
-           Ask
+           {askOpen ? 'Close' : 'Ask'}
          </button>
        )}
 
@@ -1383,6 +1388,7 @@ export default function App() {
          onClose={() => setAskOpen(false)}
          config={askConfig}
          onConfigChange={setAskConfig}
+         projects={projectNames}
        />
      </div>
    )
