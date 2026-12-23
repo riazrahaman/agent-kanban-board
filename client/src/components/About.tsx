@@ -31,6 +31,9 @@ type Props = {
    *  not configured Report-a-bug (see App.tsx's one-time config fetch). */
   bugReportEnabled?: boolean
   onReportBug?: () => void
+  /** v3.32.0: Ask-the-Board now lives in the password-gated slide-over drawer. */
+  askEnabled?: boolean
+  onOpenAsk?: () => void
 }
 
 const SECTIONS = CHAPTERS.map((c) => ({ id: c.id, title: c.title }))
@@ -50,7 +53,7 @@ const NUMBERS = [
 // About view
 // ---------------------------------------------------------------------------
 
-export default function About({ version, visit, bugReportEnabled, onReportBug }: Props) {
+export default function About({ version, visit, bugReportEnabled, onReportBug, askEnabled, onOpenAsk }: Props) {
   const { count: visitCount, counted: visitCounted } = visit
   const [activeSection, setActiveSection] = useState<string>(SECTIONS[0]?.id ?? 'states')
   const [showTop, setShowTop] = useState(false)
@@ -304,7 +307,7 @@ export default function About({ version, visit, bugReportEnabled, onReportBug }:
             </div>
 
             <div className="min-w-0 lg:col-start-2 lg:row-start-1 lg:row-span-2">
-              <AskCard />
+              <AskCard askEnabled={askEnabled} onOpenAsk={onOpenAsk} />
             </div>
 
             <div className="min-w-0 lg:col-start-1 lg:row-start-2">

@@ -110,6 +110,7 @@ const DESCRIPTIONS = {
   'KANBAN_ASK_TIMEOUT_MS': 'Upstream request timeout for Ask-the-Board in ms (default 45000)',
   'KANBAN_ASK_MAX_PROMPT_TOKENS': 'System-prompt token budget for Ask-the-Board on a hosted provider (default 24000). Ignored for a local Ollama: no budget is applied there',
   'KANBAN_ASK_MAX_OUTPUT_TOKENS': 'Max completion tokens for one Ask-the-Board answer (default 1500)',
+  'KANBAN_ASK_VERIFY_PASS': 'Enable the optional second-pass Ask-the-Board fact-check/verify call at temperature 0 against the same source context. Default off; truthy values (1/true/yes/on) enable it',
   'KANBAN_ASK_INCLUDE_LOGS': 'Card text sent to Ask-the-Board: "redacted" (default, credential-shaped values become [redacted]) or "raw"',
   'PORT': 'HTTP port for the server',
   'HOST': 'Host interface to bind to',

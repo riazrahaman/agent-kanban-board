@@ -1183,7 +1183,7 @@ test('phone layout: Portfolio and About flow in the document', () => {
 test('overlay scroll lock: html.scroll-locked pins body; App locks for TaskSheet, BugReportDialog and the rail drawer', () => {
   assert.match(cssSource, /html\.scroll-locked\s*\{\s*overflow:\s*hidden;/)
   assert.match(cssSource, /html\.scroll-locked body\s*\{[^}]*position:\s*fixed/)
-  assert.match(appSource, /useDocumentScrollLock\(openTask !== null \|\| bugReportOpen \|\| railDrawerShown\)/)
+  assert.match(appSource, /useDocumentScrollLock\(openTask !== null \|\| bugReportOpen \|\| railDrawerShown \|\| askOpen\)/)
 })
 
 test('phone layout (review round 2): short columns stay short, sticky column bar, header kept visible while locked', () => {

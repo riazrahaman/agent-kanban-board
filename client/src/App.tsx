@@ -43,8 +43,10 @@ import ProjectPicker from './components/ProjectPicker'
 import SignalRail from './components/SignalRail'
 import TaskSheet from './components/TaskSheet'
 import BugReportDialog from './components/BugReportDialog'
+import AskDrawer from './components/AskDrawer'
 import HeaderHelp from './components/HeaderHelp'
 import ErrorBoundary from './components/ErrorBoundary'
+import { getAskConfig, readStoredAskPass, type AskConfig } from './lib/ask'
 import { useClaimCoordinator } from './lib/useClaimCoordinator'
 import {
   coordinatorStreamFlags,
@@ -500,6 +502,23 @@ export default function App() {
     }
   }, [])
 
+  // v3.32.0: Ask-the-Board drawer config, fetched once on mount (fail quiet).
+  const [askConfig, setAskConfig] = useState<AskConfig | null>(null)
+  const [askOpen, setAskOpen] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    getAskConfig(readStoredAskPass() || undefined)
+      .then((cfg) => {
+        if (!cancelled) setAskConfig(cfg)
+      })
+      .catch(() => {
+        if (!cancelled) setAskConfig({ enabled: false })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const initialFilters = useMemo(() => readStoredFilters(), [])
   const [searchQuery, setSearchQuery] = useState(initialFilters.search)
   const [priorityFilter, setPriorityFilter] = useState(initialFilters.priority)
@@ -676,7 +695,7 @@ export default function App() {
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [railDrawerShown, closeRail])
-  useDocumentScrollLock(openTask !== null || bugReportOpen || railDrawerShown)
+  useDocumentScrollLock(openTask !== null || bugReportOpen || railDrawerShown || askOpen)
 
   const [showMetrics, setShowMetrics] = useState<boolean>(() => readStoredShowMetrics())
   const handleToggleMetrics = useCallback(() => {
@@ -1223,6 +1242,8 @@ export default function App() {
               <About version={version} visit={visit}
                 bugReportEnabled={bugReportEnabled}
                 onReportBug={() => setBugReportOpen(true)}
+                askEnabled={askConfig?.enabled}
+                onOpenAsk={() => setAskOpen(true)}
               />
             )}
             {view === 'portfolio' && (
@@ -1334,11 +1355,34 @@ export default function App() {
          </ErrorBoundary>
        </main>
 
+       {askConfig?.enabled && !askOpen && (
+         <button
+           type="button"
+           onClick={() => setAskOpen(true)}
+           aria-label="Open Ask the Board chat"
+           data-testid="ask-dock-button"
+           className={`fixed right-4 z-30 inline-flex items-center gap-2 border border-ink bg-surface px-3.5 py-2 font-mono text-[11px] font-medium uppercase tracking-wider text-ink transition-colors hover:bg-muted-bg pointer-coarse:min-h-11 ${
+             view === 'about'
+               ? 'bottom-16 max-md:pointer-coarse:bottom-[calc(9rem+env(safe-area-inset-bottom,0px))]'
+               : 'bottom-4 max-md:pointer-coarse:bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))]'
+           }`}
+         >
+           <span className="inline-block h-2 w-2 bg-live" aria-hidden="true" />
+           Ask
+         </button>
+       )}
+
        <TaskSheet task={openTask} onClose={() => setOpenTaskId(null)} />
        <BugReportDialog
          open={bugReportOpen}
          siteKey={bugReportSiteKey}
          onClose={() => setBugReportOpen(false)}
+       />
+       <AskDrawer
+         open={askOpen}
+         onClose={() => setAskOpen(false)}
+         config={askConfig}
+         onConfigChange={setAskConfig}
        />
      </div>
    )
