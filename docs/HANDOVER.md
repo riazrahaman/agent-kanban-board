@@ -635,8 +635,7 @@ Plus the auth/storage/deploy keys the board needs in production, e.g.
 
 ## 13. Current state & next steps
 
-**Current release: `3.29.6`** (2026-12-22), merged to `main`, tagged `v3.29.6`
-and published as a GitHub Release, with CI green on `main`. Railway redeploys
+**Current release: `3.30.0`** (2026-12-22), committed on `feat/telegram-breaker-v3.30` (ready to merge to `main`, tag `v3.30.0`, and publish after green CI). Railway redeploys
 from `main` once CI passes, so `/api/health` is the check for what the board is
 actually running — and since v3.9.5 its `deploy_drift` block answers that
 question without a human comparing two version strings (a Railway service with
@@ -702,6 +701,7 @@ previous build).
 | `3.29.4` | Documentation only: every document brought in line with the shipped code, redundant copies removed. |
 | `3.29.5` | Accessibility: warning and dark accent text contrast, the task sheet as a modal dialog, reduced motion. |
 | `3.29.6` | `restore-backup` accepts journal-only snapshots and moves live files aside on an in-place restore, and refuses unknown options. |
+| `3.30.0` | Reclaim circuit breaker (`KANBAN_MAX_RECLAIMS`, `block_kind`, `POST /api/tasks/:id/unblock`), `BLOCKED` exit guard, two-way Telegram control bot (webhook, 7 query commands, 6 action commands, inline buttons, reply-to-alert, `/ask`, optional daily digest), and `TaskCard`/`TaskSheet` unblock UI. |
 
 ### The one worth reading twice
 
@@ -753,8 +753,8 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
   `server/data`.
 - **`aboutContent.ts` trust counts must be bumped whenever a test is added.**
   `client/src/lib/about.test.mjs` counts the real suite sizes from the files and
-  fails if `TRUST_METRICS` drifts. As of v3.29.6 it declares `1508` server / `485`
-  client (declarations in the files, so lower than the server runner's 1568), and the About hero and numbers strip read those values from the
+  fails if `TRUST_METRICS` drifts. As of v3.30.0 it declares `1576` server / `489`
+  client (declarations in the files, so lower than the server runner's 1636), and the About hero and numbers strip read those values from the
   constant rather than repeating them in JSX.
 - **The reaper returns cards to `READY`, but some comments/changelog wording still
   says `BACKLOG`.** `reclaimTaskInner`, `unlockTaskInner`, `reclaimTask` and
@@ -792,4 +792,4 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 
 ---
 
-*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-22 for v3.29.6.*
+*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-22 for v3.30.0.*
