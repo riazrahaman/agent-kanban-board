@@ -1,8 +1,15 @@
 import { addressOwnerKey } from '../utils/addressKey.js';
 import express from 'express';
 import { tokensMatch } from '../utils/constantTime.js';
-import { buildSystemPrompt, gatherSnapshot, gatherTaskDetails, gatherBoardFacts, gatherSourceContext, gatherRecentCommits, estimateTokens, DEFAULT_MAX_PROMPT_TOKENS } from '../askKnowledge.js';
+import { buildSystemPrompt, FILE_MAP, gatherSnapshot, gatherTaskDetails, gatherBoardFacts, gatherSourceContext, gatherRecentCommits, estimateTokens, DEFAULT_MAX_PROMPT_TOKENS } from '../askKnowledge.js';
 import { tryAskFastPath } from '../askFastPath.js';
+import {
+  checkAskTopic,
+  declineMessageFor,
+  validateAndExtractCitations,
+  verifyDraftAnswer,
+  isVerifyPassEnabled,
+} from '../askGuard.js';
 import { safeLogValue } from './bugReports.js';
 import * as storeModule from '../store.js';
 
@@ -234,6 +241,7 @@ function readEnv() {
     KANBAN_ASK_MAX_OUTPUT_TOKENS: process.env.KANBAN_ASK_MAX_OUTPUT_TOKENS,
     KANBAN_ASK_INCLUDE_LOGS: process.env.KANBAN_ASK_INCLUDE_LOGS,
     KANBAN_ASK_SNAPSHOT_PROJECTS: process.env.KANBAN_ASK_SNAPSHOT_PROJECTS,
+    KANBAN_ASK_VERIFY_PASS: process.env.KANBAN_ASK_VERIFY_PASS,
     KANBAN_AUTH_RATE_LIMIT_PER_MIN: process.env.KANBAN_AUTH_RATE_LIMIT_PER_MIN,
   };
 }
@@ -678,12 +686,36 @@ export function createAskRouter(deps = {}) {
       if (provider === 'ollama') clientAbort.abort();
     });
 
-    // 4. Parse optional multi-turn history + response mode, then check the
-    //    deterministic zero-LLM fast-path before assembling the full prompt.
+    // 4. Parse optional multi-turn history + response mode, run the rule-first
+    //    topic guard (never bills an LLM call), then check the deterministic
+    //    zero-LLM fast-path before assembling the full prompt.
     const reqStartedAt = now();
     const history = normalizeHistory(req.body?.history);
     const mode = resolveMode(req.body?.mode);
     const projectsScope = snapshotProjects(env);
+
+    const guardCheck = checkAskTopic(question);
+    if (guardCheck.decision === 'decline') {
+      settle();
+      logRequest({
+        provider: 'guard',
+        model: 'rule',
+        mode,
+        history_turns: history.length,
+        prompt_tokens_est: 0,
+        latency_ms: now() - reqStartedAt,
+        fast_path: false,
+        status: 200,
+      });
+      return res.json({
+        answer: declineMessageFor(guardCheck.reason),
+        provider: 'guard',
+        model: 'rule',
+        declined: true,
+        verified: true,
+        sources: [],
+      });
+    }
 
     const fastHit = tryAskFastPath(question, { store, projects: projectsScope, now });
     if (fastHit) {
@@ -956,6 +988,85 @@ export function createAskRouter(deps = {}) {
       return res.status(502).json({ error: 'gateway_error', code: 'empty_answer' });
     }
 
+    // 7. Optional second-pass fact-check (KANBAN_ASK_VERIFY_PASS=1) at
+    //    temperature 0 against the same source context. Degrades safely to the
+    //    original draft with verified: false on error/empty response.
+    const verifyEnabled = isVerifyPassEnabled(env);
+    const verifyResult = await verifyDraftAnswer({
+      draft: answer,
+      systemPrompt,
+      question,
+      maxOutputTokens,
+      enabled: verifyEnabled,
+      callModel: async ({ systemPrompt: verifySys, messages: verifyMessages, temperature, maxOutputTokens: verifyMaxTokens }) => {
+        const verifyBody = {
+          model,
+          messages: verifyMessages || [
+            { role: 'system', content: verifySys },
+            { role: 'user', content: question },
+          ],
+          temperature,
+        };
+        if (isOllama) {
+          verifyBody.keep_alive = -1;
+        }
+        if (!isOllama || isNonEmpty(env.KANBAN_ASK_MAX_OUTPUT_TOKENS)) {
+          verifyBody.max_tokens = verifyMaxTokens;
+        }
+        const vRes = await fetchImpl(targetUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(verifyBody),
+          signal: isOllama
+            ? AbortSignal.any([AbortSignal.timeout(timeoutMs), clientAbort.signal])
+            : AbortSignal.timeout(timeoutMs),
+        });
+        if (!vRes || !vRes.ok) {
+          throw new Error(`verify upstream ${vRes?.status ?? 0}`);
+        }
+        const vData = await vRes.json();
+        return vData?.choices?.[0]?.message?.content || '';
+      },
+    });
+
+    // 8. Code-checked citation validation: strip unknown [file:...] / [card:...]
+    //    citations and build sources[] strictly from valid IDs.
+    const validFilePaths = new Set([
+      ...FILE_MAP.map((f) => f.path),
+      ...(Array.isArray(retrieved?.files) ? retrieved.files : []),
+    ]);
+    const validCardIds = new Set();
+    if (typeof store.getTasks === 'function') {
+      try {
+        const scopeSet = projectsScope ? new Set(projectsScope) : null;
+        for (const task of store.getTasks() || []) {
+          if (!task || typeof task.id !== 'string') continue;
+          if (scopeSet && !scopeSet.has(task.project || 'default')) continue;
+          validCardIds.add(task.id);
+          if (typeof task.project === 'string' && task.project) {
+            validCardIds.add(`${task.project}:${task.id}`);
+          }
+        }
+      } catch {
+        // best-effort empty set if store read fails
+      }
+    }
+    if (Array.isArray(taskDetails)) {
+      for (const td of taskDetails) {
+        if (td && typeof td.id === 'string') {
+          validCardIds.add(td.id);
+          if (typeof td.project === 'string' && td.project) {
+            validCardIds.add(`${td.project}:${td.id}`);
+          }
+        }
+      }
+    }
+    const citationResult = validateAndExtractCitations(verifyResult.answer, {
+      validCardIds,
+      validFilePaths,
+    });
+    const finalAnswer = citationResult.text;
+
     // Charge before responding so the next request sees the spent slot.
     settle();
     logRequest({
@@ -969,7 +1080,16 @@ export function createAskRouter(deps = {}) {
       status: 200,
     });
 
-    res.json(fallback ? { answer, model, provider, fallback: true } : { answer, model, provider });
+    const responsePayload = {
+      answer: finalAnswer,
+      model,
+      provider,
+      sources: citationResult.sources,
+      dropped_citations: citationResult.dropped_citations,
+    };
+    if (fallback) responsePayload.fallback = true;
+    if (verifyResult.verified !== 'skipped') responsePayload.verified = verifyResult.verified;
+    res.json(responsePayload);
     } finally {
       settle();
     }

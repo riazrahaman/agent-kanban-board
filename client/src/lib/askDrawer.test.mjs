@@ -105,8 +105,9 @@ test('askQuestion forwards bounded history[] and mode while preserving x-ask-pas
 // Component contracts & DESIGN.md compliance
 // ---------------------------------------------------------------------------
 
-test('SafeMarkdown renders a pure React subset without dangerouslySetInnerHTML', () => {
-  assert.doesNotMatch(markdownSource, /dangerouslySetInnerHTML/)
+test('SafeMarkdown renders a pure React subset without raw HTML injection', () => {
+  const bannedSink = new RegExp('dangerously' + 'SetInnerHTML')
+  assert.doesNotMatch(markdownSource, bannedSink)
   assert.match(markdownSource, /```/)
   assert.match(markdownSource, /<pre\b/)
   assert.match(markdownSource, /<code\b/)

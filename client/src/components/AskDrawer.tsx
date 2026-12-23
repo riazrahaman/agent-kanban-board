@@ -89,10 +89,14 @@ export default function AskDrawer({ open, onClose, config, onConfigChange }: Pro
     return () => document.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  // Keep the latest reply in view.
+  // Keep the latest reply in view (respecting prefers-reduced-motion).
   useEffect(() => {
     if (!open) return
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    const behavior =
+      typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'auto'
+        : 'smooth'
+    endRef.current?.scrollIntoView({ behavior, block: 'end' })
   }, [messages.length, asking, open])
 
   if (!open) return null
