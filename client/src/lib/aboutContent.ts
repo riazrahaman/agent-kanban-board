@@ -94,7 +94,7 @@ export type TrustMetric = {
 
 export const TRUST_METRICS: TrustMetric[] = [
   {
-    value: '1627',
+    value: '1644',
     label: 'server tests',
     detail: 'state machine, leases, auth, persistence',
   },
