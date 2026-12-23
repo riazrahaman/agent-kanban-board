@@ -1,7 +1,8 @@
 import { addressOwnerKey } from '../utils/addressKey.js';
 import express from 'express';
 import { tokensMatch } from '../utils/constantTime.js';
-import { buildSystemPrompt, gatherSnapshot, gatherTaskDetails, gatherBoardFacts, gatherSourceContext, gatherRecentCommits, DEFAULT_MAX_PROMPT_TOKENS } from '../askKnowledge.js';
+import { buildSystemPrompt, gatherSnapshot, gatherTaskDetails, gatherBoardFacts, gatherSourceContext, gatherRecentCommits, estimateTokens, DEFAULT_MAX_PROMPT_TOKENS } from '../askKnowledge.js';
+import { tryAskFastPath } from '../askFastPath.js';
 import { safeLogValue } from './bugReports.js';
 import * as storeModule from '../store.js';
 
@@ -79,8 +80,63 @@ const MINUTE_MS = 60 * 1000;
 const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
 const MIN_QUESTION_LEN = 3;
 const MAX_QUESTION_LEN = 500;
+export const MAX_HISTORY_TURNS = 6;
+export const MAX_HISTORY_ENTRY_CHARS = 1500;
+export const MAX_HISTORY_TOTAL_CHARS = 6000;
+const SHORT_MODE_INSTRUCTION =
+  'RESPONSE STYLE (short mode): Give a direct, concise answer first (aim for up to ~180 words). Use up to 3 crisp bullets when helpful. Avoid filler.';
+const DEEP_MODE_INSTRUCTION =
+  'RESPONSE STYLE (deep mode): Provide a thorough, structured explanation backed by specific evidence from the snapshot, card details, board facts, or source excerpts.';
 const LOG_PREFIX = '[kanban ask]';
 const LOG_WINDOW_MS = 60 * 1000;
+
+/**
+ * Validates, sanitizes, and caps optional multi-turn conversation history.
+ * Accepts `{ role: 'user' | 'assistant', content: string }[]`. Invalid shapes
+ * or entries are dropped cleanly; caps keep the most recent turns within
+ * MAX_HISTORY_TURNS, MAX_HISTORY_ENTRY_CHARS per entry, and
+ * MAX_HISTORY_TOTAL_CHARS total.
+ */
+export function normalizeHistory(rawHistory) {
+  if (!Array.isArray(rawHistory) || rawHistory.length === 0) return [];
+  const valid = [];
+  for (const entry of rawHistory) {
+    if (!entry || typeof entry !== 'object') continue;
+    const role = entry.role;
+    if (role !== 'user' && role !== 'assistant') continue;
+    if (typeof entry.content !== 'string') continue;
+    const trimmed = entry.content.trim();
+    if (!trimmed) continue;
+    valid.push({ role, content: trimmed.slice(0, MAX_HISTORY_ENTRY_CHARS) });
+  }
+  const recent = valid.slice(-MAX_HISTORY_TURNS);
+  const kept = [];
+  let totalChars = 0;
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const turn = recent[i];
+    if (totalChars + turn.content.length > MAX_HISTORY_TOTAL_CHARS) break;
+    kept.push(turn);
+    totalChars += turn.content.length;
+  }
+  kept.reverse();
+  return kept;
+}
+
+/** Resolves optional response verbosity mode: 'short' (default) | 'deep'. */
+export function resolveMode(rawMode) {
+  if (typeof rawMode === 'string' && rawMode.trim().toLowerCase() === 'deep') {
+    return 'deep';
+  }
+  return 'short';
+}
+
+/** Maps an upstream HTTP status code to a safe, client-facing error code. */
+export function classifyUpstreamStatus(status) {
+  if (status === 404) return 'model_not_found';
+  if (status === 401 || status === 403) return 'upstream_auth_error';
+  if (status === 429) return 'upstream_rate_limit';
+  return 'gateway_error';
+}
 
 /**
  * Shape-only check on the OpenRouter key, for a boot-time nudge. It never
@@ -317,6 +373,26 @@ export function createAskRouter(deps = {}) {
     logger.warn(
       redactSecrets(`${LOG_PREFIX} request failed: ${detail} [provider=${provider}, model=${modelName(env)}]`),
     );
+  }
+
+  /**
+   * Emits ONE structured metadata-only info log per completed request.
+   * NEVER includes question text, answer text, password, or API key.
+   */
+  function logRequest(meta) {
+    const fields = {
+      provider: meta.provider,
+      model: meta.model,
+      mode: meta.mode,
+      history_turns: meta.history_turns,
+      prompt_tokens_est: meta.prompt_tokens_est,
+      latency_ms: Math.max(0, Math.round(meta.latency_ms)),
+      fast_path: Boolean(meta.fast_path),
+      status: meta.status,
+    };
+    const line = `${LOG_PREFIX} request ${JSON.stringify(fields)}`;
+    if (typeof logger.info === 'function') logger.info(line);
+    else if (typeof logger.log === 'function') logger.log(line);
   }
 
   // ---------------------------------------------------------------------
@@ -602,7 +678,37 @@ export function createAskRouter(deps = {}) {
       if (provider === 'ollama') clientAbort.abort();
     });
 
-    // 4. Build the prompt from the protocol pack + retrieved source + the cards
+    // 4. Parse optional multi-turn history + response mode, then check the
+    //    deterministic zero-LLM fast-path before assembling the full prompt.
+    const reqStartedAt = now();
+    const history = normalizeHistory(req.body?.history);
+    const mode = resolveMode(req.body?.mode);
+    const projectsScope = snapshotProjects(env);
+
+    const fastHit = tryAskFastPath(question, { store, projects: projectsScope, now });
+    if (fastHit) {
+      settle();
+      logRequest({
+        provider: 'fast-path',
+        model: 'deterministic',
+        mode,
+        history_turns: history.length,
+        prompt_tokens_est: 0,
+        latency_ms: now() - reqStartedAt,
+        fast_path: true,
+        status: 200,
+      });
+      return res.json({
+        answer: fastHit.answer,
+        provider: 'fast-path',
+        model: 'deterministic',
+        fast_path: true,
+        sources: fastHit.sources,
+        verified: true,
+      });
+    }
+
+    // 5. Build the prompt from the protocol pack + retrieved source + the cards
     //    the question names + a live read-only snapshot.
     //    Local Ollama gets NO prompt budget: the owner runs the model, so
     //    trimming detail to protect a hosted token bill makes no sense there.
@@ -617,26 +723,27 @@ export function createAskRouter(deps = {}) {
     // question names. Redacted unless the operator opts into raw text.
     const includeRawLogs = String(env.KANBAN_ASK_INCLUDE_LOGS || '').trim().toLowerCase() === 'raw';
     const taskDetails = await gatherTaskDetails(store, question.trim(), {
-      projects: snapshotProjects(env),
+      projects: projectsScope,
       includeRaw: includeRawLogs,
     });
-    const snapshot = gatherSnapshot(store, { projects: snapshotProjects(env) });
+    const snapshot = gatherSnapshot(store, { projects: projectsScope });
     const fallback = !snapshot || snapshot.available === false;
     // v3.11.0: milestones, archive/trash, backup health and the short audit
     // trail — board data that is a disk file or an accessor, not a route the
     // model could reach on its own.
-    const boardFacts = await gatherBoardFacts(store, { projects: snapshotProjects(env) });
+    const boardFacts = await gatherBoardFacts(store, { projects: projectsScope });
     if (fallback) {
       console.warn('[kanban ask] live board snapshot unavailable; answering from the static knowledge pack');
     }
-    const systemPrompt = buildSystemPrompt({
+    const modeInstruction = mode === 'deep' ? DEEP_MODE_INSTRUCTION : SHORT_MODE_INSTRUCTION;
+    const systemPrompt = `${buildSystemPrompt({
       snapshot,
       taskDetails,
       boardFacts,
       retrieved,
       recentCommits,
       maxTokens: maxPromptTokens,
-    });
+    })}\n\n${modeInstruction}`;
     const model = modelName(env);
     // 1500, not 600: a question spanning every project produced a table that
     // was cut off mid-sentence. The budget is a ceiling, not a reservation —
@@ -644,7 +751,7 @@ export function createAskRouter(deps = {}) {
     const maxOutputTokens = intFrom(env.KANBAN_ASK_MAX_OUTPUT_TOKENS, 1500);
     const timeoutMs = intFrom(env.KANBAN_ASK_TIMEOUT_MS, 45000);
 
-    // 5. Call upstream model provider (OpenRouter or Ollama).
+    // 6. Call upstream model provider (OpenRouter or Ollama).
     let upstream;
     const startedAt = now();
     const isOllama = provider === 'ollama';
@@ -669,13 +776,16 @@ export function createAskRouter(deps = {}) {
     }
 
     const providerLabel = isOllama ? 'Ollama' : 'OpenRouter';
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      ...history,
+      { role: 'user', content: question },
+    ];
+    const promptTokensEst = estimateTokens(messages.map((m) => m.content).join('\n'));
 
     const reqBody = {
       model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: question },
-      ],
+      messages,
       temperature: 0.2,
     };
     if (isOllama) {
@@ -728,7 +838,17 @@ export function createAskRouter(deps = {}) {
             continue;
           }
           logFailure('timeout', `timed out after ${now() - startedAt}ms (KANBAN_ASK_TIMEOUT_MS=${timeoutMs})`);
-          return res.status(503).json({ error: 'timeout' });
+          logRequest({
+            provider,
+            model,
+            mode,
+            history_turns: history.length,
+            prompt_tokens_est: promptTokensEst,
+            latency_ms: now() - reqStartedAt,
+            fast_path: false,
+            status: 503,
+          });
+          return res.status(503).json({ error: 'timeout', code: 'timeout' });
         }
         if (attempt < maxAttempts) {
           if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs));
@@ -766,13 +886,36 @@ export function createAskRouter(deps = {}) {
         .filter(Boolean)
         .join(' | ');
       logFailure('network', `could not reach ${providerLabel}: ${safeLogValue(detail || 'unknown', 400)}`);
-      return res.status(502).json({ error: 'gateway_error' });
+      const errCode = cause?.code || lastErr?.code;
+      const code = isOllama && NOT_REACHED_CODES.has(errCode) ? 'ollama_offline' : 'gateway_error';
+      logRequest({
+        provider,
+        model,
+        mode,
+        history_turns: history.length,
+        prompt_tokens_est: promptTokensEst,
+        latency_ms: now() - reqStartedAt,
+        fast_path: false,
+        status: 502,
+      });
+      return res.status(502).json({ error: 'gateway_error', code });
     }
 
     if (!upstream || !upstream.ok) {
       const status = upstream?.status ?? 0;
       logFailure(`http_${status}`, `${providerLabel} answered ${status} — ${hintForUpstreamStatus(status, provider)}`);
-      return res.status(502).json({ error: 'gateway_error' });
+      const code = classifyUpstreamStatus(status);
+      logRequest({
+        provider,
+        model,
+        mode,
+        history_turns: history.length,
+        prompt_tokens_est: promptTokensEst,
+        latency_ms: now() - reqStartedAt,
+        fast_path: false,
+        status: 502,
+      });
+      return res.status(502).json({ error: 'gateway_error', code });
     }
 
     let data;
@@ -781,7 +924,17 @@ export function createAskRouter(deps = {}) {
     } catch {
       if (clientGone) return; // client aborted mid-read: not a provider fault, socket is closed
       logFailure('unparseable', `${providerLabel} returned a 2xx that was not JSON`);
-      return res.status(502).json({ error: 'gateway_error' });
+      logRequest({
+        provider,
+        model,
+        mode,
+        history_turns: history.length,
+        prompt_tokens_est: promptTokensEst,
+        latency_ms: now() - reqStartedAt,
+        fast_path: false,
+        status: 502,
+      });
+      return res.status(502).json({ error: 'gateway_error', code: 'gateway_error' });
     }
 
     const answer = data?.choices?.[0]?.message?.content;
@@ -790,11 +943,31 @@ export function createAskRouter(deps = {}) {
       // length/filter stop takes, so surface the reason the API gives.
       const why = data?.choices?.[0]?.finish_reason || data?.error?.code || 'no content';
       logFailure('empty', `${providerLabel} returned 200 with an empty answer (${safeLogValue(why)})`);
-      return res.status(502).json({ error: 'gateway_error' });
+      logRequest({
+        provider,
+        model,
+        mode,
+        history_turns: history.length,
+        prompt_tokens_est: promptTokensEst,
+        latency_ms: now() - reqStartedAt,
+        fast_path: false,
+        status: 502,
+      });
+      return res.status(502).json({ error: 'gateway_error', code: 'empty_answer' });
     }
 
     // Charge before responding so the next request sees the spent slot.
     settle();
+    logRequest({
+      provider,
+      model,
+      mode,
+      history_turns: history.length,
+      prompt_tokens_est: promptTokensEst,
+      latency_ms: now() - reqStartedAt,
+      fast_path: false,
+      status: 200,
+    });
 
     res.json(fallback ? { answer, model, provider, fallback: true } : { answer, model, provider });
     } finally {
