@@ -6,8 +6,8 @@ import { Kicker } from './primitives'
 /**
  * C1 (v3.12.5) — Ask-the-Board: the hero CTA card (AskCard) and the
  * chapter-11 dual-provider figure (AskArchitectureFigure). Since v3.32.0 the
- * interactive console itself lives in the password-gated slide-over
- * `components/AskDrawer.tsx`, accessible from every view.
+ * interactive console itself lives in the password-gated compact floating
+ * popover `components/AskDrawer.tsx`, accessible from every view.
  */
 
 export function AskArchitectureFigure() {
@@ -84,7 +84,7 @@ export function AskArchitectureFigure() {
               <span className="font-mono text-[9px] px-1.5 py-0.5 bg-muted-bg text-muted">routes/ask.js</span>
             </div>
             <p className="text-[11px] text-muted leading-relaxed">
-              Evaluates <code className="font-mono text-ink">KANBAN_ASK_PROVIDER</code>: dispatches to OpenRouter cloud or local Ollama tunnel.
+              Runs <code className="font-mono text-ink">askFastPath.js</code> (zero-LLM status/blocked/health) and <code className="font-mono text-ink">askGuard.js</code> (topic guard, citations, optional <code className="font-mono text-ink">KANBAN_ASK_VERIFY_PASS</code>), then dispatches <code className="font-mono text-ink">KANBAN_ASK_PROVIDER</code> to OpenRouter or Ollama.
             </p>
           </div>
 
@@ -98,6 +98,7 @@ export function AskArchitectureFigure() {
               <div>+ named card: record &amp; log tail</div>
               <div>+ milestones · archive · backup · audit</div>
               <div>+ ranked source excerpts</div>
+              <div>+ multi-turn history[] &amp; mode</div>
               <div className="text-muted/80">indexed: server · client · scripts</div>
             </div>
             <p className="mt-1.5 text-[10.5px] leading-snug text-muted">
@@ -109,7 +110,7 @@ export function AskArchitectureFigure() {
             <div className="text-[9px] uppercase tracking-wider text-muted mb-1 font-semibold">Incoming Request</div>
             <div className="text-ink">POST /api/ask</div>
             <div className="text-muted">x-ask-pass: &lt;secret&gt;</div>
-            <div className="text-live font-semibold truncate">{'{ question }'}</div>
+            <div className="text-live font-semibold truncate">{'{ question, history[], mode }'}</div>
             <div className="text-muted text-[9.5px] mt-1">context is assembled server-side</div>
           </div>
         </div>
@@ -247,7 +248,7 @@ export function AskArchitectureFigure() {
                   <span className="font-mono text-[9px] px-1.5 py-0.5 text-pass font-semibold">:11434</span>
                 </div>
                 <p className="text-[11px] text-muted mb-1">
-                  Executes local reasoning models (e.g. <code className="font-mono text-ink">qwen3.6:latest</code>).
+                  Executes local reasoning models (e.g. <code className="font-mono text-ink">qwen4:35b-a3b</code>).
                 </p>
                 <span className="font-mono text-[9.5px] text-pass font-semibold">Zero token fee · no max_tokens · no prompt budget</span>
               </div>
@@ -292,13 +293,13 @@ export function AskCard({
           <Kicker>Ask the board</Kicker>
         </div>
         <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
-          Owner-only drawer
+          Owner-only popover
         </span>
       </div>
 
       <div className="p-4 sm:p-5">
         <p className="text-[15.5px] leading-relaxed text-ink">
-          Ask-the-Board now lives in a persistent, password-gated chat drawer so you can ask
+          Ask-the-Board now lives in a persistent, password-gated compact floating popover so you can ask
           multi-turn questions about cards, leases, conflicts, and architecture from any view.
         </p>
 

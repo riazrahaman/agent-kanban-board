@@ -54,7 +54,7 @@ export const ORCHESTRATOR_SKILL: OrchestratorSkill = {
     'Documents the optional Telegram reclaim alerts the reaper fires on a reset card.',
     'Protocol synced: Ask-the-Board assistant, 2-stage graceful teardown, and ASCII ByteString headers.',
     'v3.30.0–v3.31.0 additions: reclaim circuit breaker (POST /api/tasks/:id/unblock), PR completion contract, claim run ledger, handoff evidence guard, and lease-free scheduled_until wake.',
-    'v3.32.0–v3.32.2 additions: multi-turn Ask chatbot popover (AskDrawer), deterministic fast-path (askFastPath.js), topic/citation guard + optional KANBAN_ASK_VERIFY_PASS second-pass fact-check (askGuard.js), and frozen eval harness (scripts/eval-ask.mjs).',
+    'v3.32.0–v3.32.4 additions: multi-turn Ask chatbot compact floating popover (AskDrawer), deterministic fast-path (askFastPath.js), topic/citation guard + optional KANBAN_ASK_VERIFY_PASS second-pass fact-check (askGuard.js), updated PROTOCOL_KNOWLEDGE and fast-path coverage, and frozen eval harness (scripts/eval-ask.mjs).',
   ],
 }
 
@@ -349,8 +349,8 @@ export type TourShot = {
 export const TOUR_SHOTS: TourShot[] = [
   {
     src: '/landing/board.png',
-    alt: 'The board with the filter, sort and export toolbar, priority badges and stage-accents on every column',
-    caption: 'The board — a live projection of server state, not the source of truth',
+    alt: 'The board in light mode with inline header filters, priority badges, stage-accented columns, a BLOCKED block_kind badge, and the Ask dock button',
+    caption: 'The board — a live projection of server state, with BLOCKED kind badges and the Ask popover dock',
   },
   {
     src: '/landing/picker.png',
@@ -359,8 +359,8 @@ export const TOUR_SHOTS: TourShot[] = [
   },
   {
     src: '/landing/task-sheet.png',
-    alt: 'A task detail sheet showing priority and status badges, description, metadata, a comment thread and the agent log',
-    caption: 'Every card carries its evidence: metadata, comments, per-stage owners and the agent log',
+    alt: 'A BLOCKED task detail sheet showing priority, status and block_kind badges, consecutive reclaim counter, Unblock control, metadata, comments and agent log',
+    caption: 'Every card carries its evidence: block_kind, reclaim counter, Unblock control, metadata, comments and the agent log',
   },
   {
     src: '/landing/portfolio.png',

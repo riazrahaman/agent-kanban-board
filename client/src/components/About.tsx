@@ -67,6 +67,8 @@ export default function About({ version, visit, bugReportEnabled, onReportBug, a
   const [backTo, setBackTo] = useState<{ top: number; label: string; left: boolean } | null>(
     null,
   )
+  const isLiveSite =
+    typeof window !== 'undefined' && window.location.origin === ABOUT_LIVE_URL
   const viewRef = useRef<HTMLDivElement | null>(null)
   const tocRef = useRef<HTMLElement | null>(null)
   const stripRef = useRef<HTMLDivElement | null>(null)
@@ -336,7 +338,7 @@ export default function About({ version, visit, bugReportEnabled, onReportBug, a
               </div>
               <div className="mt-6 flex flex-wrap items-center gap-2.5">
                 <Cta href={ABOUT_GITHUB_URL}>Download · fork · contribute →</Cta>
-                <Cta href={ABOUT_LIVE_URL}>Open the live board →</Cta>
+                {!isLiveSite && <Cta href={ABOUT_LIVE_URL}>Open the live board →</Cta>}
                 <Cta href={SKILL_STANDALONE_REPO_URL}>Orchestrator skill →</Cta>
                 {bugReportEnabled && onReportBug && (
                   <button
@@ -629,7 +631,7 @@ export default function About({ version, visit, bugReportEnabled, onReportBug, a
               </h2>
               <div className="mt-4 flex flex-wrap items-center gap-2.5">
                 <Cta href={ABOUT_GITHUB_URL}>Download · fork · contribute</Cta>
-                <Cta href={ABOUT_LIVE_URL}>Open live demo</Cta>
+                {!isLiveSite && <Cta href={ABOUT_LIVE_URL}>Open live demo</Cta>}
               </div>
               <p className="mt-5 font-mono text-xs leading-relaxed text-muted">
                 Local-first · headless-first · no accounts · no tracking ·{' '}
