@@ -1,6 +1,6 @@
 # Agent Kanban Board — System Design & Architecture Specification
 
-**System Version:** 3.30.0<br>
+**System Version:** 3.31.0<br>
 **Target Environment:** Local-first Autonomous AI Agent Swarms & Human Ops Oversight  
 **Repository:** `agent-kanban-board`
 
@@ -612,3 +612,12 @@ Mounted in `server/server.js` **before** board auth/rate-limit middleware (mirro
 - **`server/routes/telegramActions.js`**: safe operator mutations (`/unblock`, `/block`, `/comment`, `/assign`, `/priority`, `/backup`), inline callbacks (`unblock:<project>:<id>[:<version>]`, `logs:<project>:<id>`), and reply-to-alert comment routing via bounded alert message map.
 - **`server/routes/telegramAsk.js`**: `/ask <question>` reusing `server/askKnowledge.js` in-process with ASCII-only outbound header validation and HTML-escaped `<= 4096` char replies.
 - **`server/telegramDigest.js`**: optional periodic digest push (`KANBAN_TELEGRAM_DIGEST_INTERVAL_MS`, default `0` = disabled), started only from `startServer()` with `timer.unref()`.
+
+---
+
+## 11. Hermes Adoption Mechanisms (v3.31.0)
+
+- **PR Completion Contract (`server/prCompletionContract.js`):** when a card carries a non-local `completion_contract` (`OWNER/REPO` or exact GitHub PR URL), `READY_TO_SHIP -> DONE` verifies exact-head GitHub CI **outside** `withMutationLock` so network I/O never stalls unrelated board writes, then re-checks the card version inside the lock. Uses optional `KANBAN_GITHUB_TOKEN` (ASCII-only headers, never logged/returned), fails closed with `409 pr_contract_failed` (`code` + `receipt`).
+- **Additive Run History Ledger (`server/runLedger.js`):** every closed `claim_id` (`handed_off`, `reclaimed`, `released`, `done`) appends one compact row to `task.runs[]` without altering `agent_logs`, `comments`, `stage_owners`, or `reclaim_count`. Bounded inline (`RUNS_INLINE_CAP = 50`); older rows spill to `<datadir>/spill/<project>/<taskId>.runs.jsonl`. `server/store/aggregates.js` exposes `runs_by_harness` in `getMetrics()`, and `masterUnlock.js` redacts free-text `error`.
+- **Handoff Evidence & `created_cards` Check (`server/handoffGuard.js`):** on `IN_PROGRESS -> IN_REVIEW` and `READY_TO_SHIP -> DONE`, when `KANBAN_REQUIRE_HANDOFF_EVIDENCE` is truthy (or `require_handoff_evidence: true` is passed), rejects silent handoffs without `handoff_summary`/`summary`/`evidence` or a post-claim `agent_logs` entry. Declared `created_cards` IDs are checked against live cards in the same project.
+- **Scheduled Wake-Up Park (`server/scheduledWake.js`):** `scheduled_until` parks unowned cards in `BACKLOG` (preferred) or `BLOCKED` with `block_kind: 'scheduled'` without holding a lease. On reaper sweeps once `scheduled_until` is due and same-project `depends_on` cards are `DONE`, the card auto-wakes to `READY` while leaving human-only `BLOCKED` cards untouched.
