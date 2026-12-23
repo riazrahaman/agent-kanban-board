@@ -635,7 +635,7 @@ Plus the auth/storage/deploy keys the board needs in production, e.g.
 
 ## 13. Current state & next steps
 
-**Current release: `3.31.0`** (2026-12-23), on `feat/hermes-adoptions-v3.31` (ready to merge to `main`, tag `v3.31.0`, and publish after green CI). Railway redeploys
+**Current release: `3.31.1`** (2026-12-23), merged to `main`, tagged `v3.31.1` after green CI. Railway redeploys
 from `main` once CI passes, so `/api/health` is the check for what the board is
 actually running — and since v3.9.5 its `deploy_drift` block answers that
 question without a human comparing two version strings (a Railway service with
@@ -793,4 +793,4 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 
 ---
 
-*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-23 for v3.31.0.*
+*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-23 for v3.31.1.*
