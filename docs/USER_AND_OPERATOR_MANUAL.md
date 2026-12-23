@@ -1,7 +1,7 @@
 # Agent Kanban Board — User & Operator Manual
 
 **Audience:** AI Swarm Architects, Autonomous Loop Runners, DevOps Engineers, and Human Operators  
-**System:** Agent Kanban Board v3.30.0
+**System:** Agent Kanban Board v3.31.0
 
 ---
 
@@ -994,3 +994,21 @@ Unblocking moves the card to `READY`, resets `consecutive_reclaims` to `0`, rele
 | `/ask <question>` | read-only | Ask-the-Board Q&A in-process via `askKnowledge.js` |
 
 Destructive commands (`/delete`, `/purge`, `/hard-delete`, `/rm`) are always refused.
+
+---
+
+## 10. PR Completion Contract, Run Ledger, Handoff Guard & Scheduled Wake (v3.31.0)
+
+### 10.1 Configuration Variables
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `KANBAN_GITHUB_TOKEN` | unset | Optional GitHub token (secret) for verifying `completion_contract` checks on private repositories. |
+| `KANBAN_REQUIRE_HANDOFF_EVIDENCE` | `0` | Truthy (`1`/`true`/`yes`/`on`) requires non-empty handoff evidence on `IN_PROGRESS -> IN_REVIEW` and `READY_TO_SHIP -> DONE`. |
+
+### 10.2 Card & Metrics Fields
+
+- **`completion_contract` / `published_pr`:** set `completion_contract` to `'local-only'` (default), `'OWNER/REPO'`, or an exact GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<num>`), and `published_pr` to the PR URL. Transitioning `READY_TO_SHIP -> DONE` with a non-local contract verifies exact-head CI and fails closed with `409 pr_contract_failed` (`{ error, code, receipt, status }`) if checks are missing, pending, failing, stale, or unreachable.
+- **`runs[]` / `runs_by_harness`:** each card tracks an additive `runs[]` ledger of closed claims (`handed_off`, `reclaimed`, `released`, `done`), spilling beyond 50 inline rows to `<datadir>/spill/<project>/<taskId>.runs.jsonl`. `GET /api/metrics` includes `runs_by_harness` (per-harness totals, outcome breakdown, and `median_duration_ms`).
+- **`handoff_summary` / `created_cards`:** pass `handoff_summary` (or `summary`/`evidence`) on `PATCH` or post a log since claiming to satisfy `KANBAN_REQUIRE_HANDOFF_EVIDENCE` (or per-transition `require_handoff_evidence: true`). Any IDs passed in `created_cards` must exist in the same project.
+- **`scheduled_until`:** set a strictly future ISO-8601 timestamp on an unowned card in `BACKLOG` (preferred) or `BLOCKED` with `block_kind: 'scheduled'` to park it lease-free. Once due (and same-project `depends_on` cards are `DONE`), the reaper auto-wakes the card to `READY`. Clear with `scheduled_until: null`.

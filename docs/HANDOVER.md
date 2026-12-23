@@ -635,7 +635,7 @@ Plus the auth/storage/deploy keys the board needs in production, e.g.
 
 ## 13. Current state & next steps
 
-**Current release: `3.30.0`** (2026-12-22), committed on `feat/telegram-breaker-v3.30` (ready to merge to `main`, tag `v3.30.0`, and publish after green CI). Railway redeploys
+**Current release: `3.31.0`** (2026-12-23), on `feat/hermes-adoptions-v3.31` (ready to merge to `main`, tag `v3.31.0`, and publish after green CI). Railway redeploys
 from `main` once CI passes, so `/api/health` is the check for what the board is
 actually running — and since v3.9.5 its `deploy_drift` block answers that
 question without a human comparing two version strings (a Railway service with
@@ -702,6 +702,7 @@ previous build).
 | `3.29.5` | Accessibility: warning and dark accent text contrast, the task sheet as a modal dialog, reduced motion. |
 | `3.29.6` | `restore-backup` accepts journal-only snapshots and moves live files aside on an in-place restore, and refuses unknown options. |
 | `3.30.0` | Reclaim circuit breaker (`KANBAN_MAX_RECLAIMS`, `block_kind`, `POST /api/tasks/:id/unblock`), `BLOCKED` exit guard, two-way Telegram control bot (webhook, 7 query commands, 6 action commands, inline buttons, reply-to-alert, `/ask`, optional daily digest), and `TaskCard`/`TaskSheet` unblock UI. |
+| `3.31.0` | Hermes adoptions: PR completion contract (`completion_contract`/`published_pr`, `KANBAN_GITHUB_TOKEN`, exact-head CI gate outside `withMutationLock`), additive `runs[]` claim ledger (`.runs.jsonl` spill, `runs_by_harness` metrics), optional handoff evidence & `created_cards` guard (`KANBAN_REQUIRE_HANDOFF_EVIDENCE`), and lease-free `scheduled_until` auto-wake. |
 
 ### The one worth reading twice
 
@@ -753,8 +754,8 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
   `server/data`.
 - **`aboutContent.ts` trust counts must be bumped whenever a test is added.**
   `client/src/lib/about.test.mjs` counts the real suite sizes from the files and
-  fails if `TRUST_METRICS` drifts. As of v3.30.0 it declares `1576` server / `489`
-  client (declarations in the files, so lower than the server runner's 1636), and the About hero and numbers strip read those values from the
+  fails if `TRUST_METRICS` drifts. As of v3.31.0 it declares `1627` server / `489`
+  client (declarations in the files, so lower than the server runner's 1687), and the About hero and numbers strip read those values from the
   constant rather than repeating them in JSX.
 - **The reaper returns cards to `READY`, but some comments/changelog wording still
   says `BACKLOG`.** `reclaimTaskInner`, `unlockTaskInner`, `reclaimTask` and
@@ -792,4 +793,4 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 
 ---
 
-*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-22 for v3.30.0.*
+*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-23 for v3.31.0.*

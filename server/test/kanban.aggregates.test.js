@@ -63,6 +63,44 @@ function bruteSummaries(tasks, archive) {
   return [...map.values()].sort((a, b) => a.project.localeCompare(b.project));
 }
 
+// Independent brute-force recompute of runs_by_harness from task.runs rows.
+function bruteRunsByHarness(taskList) {
+  const buckets = new Map();
+  const outcomes = new Set(['handed_off', 'reclaimed', 'released', 'done']);
+  for (const task of taskList) {
+    if (!task || !Array.isArray(task.runs)) continue;
+    for (const row of task.runs) {
+      if (!row || typeof row !== 'object') continue;
+      const harness = typeof row.harness === 'string' && row.harness.trim() !== ''
+        ? row.harness.trim().toLowerCase()
+        : 'unknown';
+      if (!buckets.has(harness)) {
+        buckets.set(harness, { total: 0, handed_off: 0, reclaimed: 0, released: 0, done: 0, durations: [] });
+      }
+      const b = buckets.get(harness);
+      b.total += 1;
+      if (outcomes.has(row.outcome)) b[row.outcome] += 1;
+      if (typeof row.duration_ms === 'number' && Number.isFinite(row.duration_ms) && row.duration_ms >= 0) {
+        b.durations.push(row.duration_ms);
+      }
+    }
+  }
+  const out = {};
+  for (const key of [...buckets.keys()].sort()) {
+    const b = buckets.get(key);
+    const sorted = [...b.durations].sort((a, c) => a - c);
+    out[key] = {
+      total: b.total,
+      handed_off: b.handed_off,
+      reclaimed: b.reclaimed,
+      released: b.released,
+      done: b.done,
+      median_duration_ms: percentile(sorted, 50),
+    };
+  }
+  return out;
+}
+
 // Independent brute-force recompute of getMetrics(scope).projects/aggregate.
 function bruteMetrics(scope, tasks, archive, contentionCounts, contentionSince) {
   const byProject = new Map();
@@ -72,7 +110,7 @@ function bruteMetrics(scope, tasks, archive, contentionCounts, contentionSince) 
         project: p, task_count: 0, live_count: 0, archived_count: 0, done_count: 0,
         completed_count: 0,
         by_status: Object.fromEntries(store.VALID_STATUS_LIST.map((s) => [s, 0])),
-        reclaim_count: 0, reclaimed_task_count: 0, cycles: [], agents: new Set(),
+        reclaim_count: 0, reclaimed_task_count: 0, cycles: [], agents: new Set(), scopedTasks: [],
       });
     }
     return byProject.get(p);
@@ -81,6 +119,7 @@ function bruteMetrics(scope, tasks, archive, contentionCounts, contentionSince) 
   const ingest = (task, archived) => {
     if (scope !== null && task.project !== scope) return;
     const m = ensure(task.project);
+    m.scopedTasks.push(task);
     m.task_count += 1;
     if (archived) m.archived_count += 1; else m.live_count += 1;
     if (Object.prototype.hasOwnProperty.call(m.by_status, task.status)) m.by_status[task.status] += 1;
@@ -115,11 +154,13 @@ function bruteMetrics(scope, tasks, archive, contentionCounts, contentionSince) 
       reclaim_count: m.reclaim_count, reclaimed_task_count: m.reclaimed_task_count,
       active_agents: [...m.agents].sort(), active_agent_count: m.agents.size,
       claim_contention: { conflicts: contentionCounts.get(m.project) || 0, since: contentionSince },
+      runs_by_harness: bruteRunsByHarness(m.scopedTasks),
     }))
     .sort((a, b) => a.project.localeCompare(b.project));
 
   const allCycles = [...byProject.values()].flatMap((m) => m.cycles);
   const allAgents = new Set([...byProject.values()].flatMap((m) => [...m.agents]));
+  const allScopedTasks = [...byProject.values()].flatMap((m) => m.scopedTasks);
   const sum = (k) => projects.reduce((acc, m) => acc + m[k], 0);
   const aggregate = {
     project: null, project_count: projects.length, task_count: sum('task_count'),
@@ -130,6 +171,7 @@ function bruteMetrics(scope, tasks, archive, contentionCounts, contentionSince) 
     reclaim_count: sum('reclaim_count'), reclaimed_task_count: sum('reclaimed_task_count'),
     active_agents: [...allAgents].sort(), active_agent_count: allAgents.size,
     claim_contention: { conflicts: projects.reduce((acc, m) => acc + m.claim_contention.conflicts, 0), since: contentionSince },
+    runs_by_harness: bruteRunsByHarness(allScopedTasks),
   };
   return { projects, aggregate };
 }
@@ -164,6 +206,7 @@ function assertMetricsEqual(cached, scope) {
   assert.deepEqual(cached.aggregate.active_agents, aggregate.active_agents);
   assert.equal(cached.aggregate.active_agent_count, aggregate.active_agent_count);
   assert.deepEqual(cached.aggregate.claim_contention, aggregate.claim_contention);
+  assert.deepEqual(cached.aggregate.runs_by_harness, aggregate.runs_by_harness);
 }
 
 describe('Pipeline C — incremental aggregate cache equals brute force', () => {

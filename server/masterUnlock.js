@@ -49,6 +49,7 @@ import { jsonDataDir } from './task-identity.js';
 import { tokensMatch } from './utils/constantTime.js';
 import { addressOwnerKey } from './utils/addressKey.js';
 import { createLogger } from './logger.js';
+import { redactRunRow } from './runLedger.js';
 
 const log = createLogger('auth');
 
@@ -495,6 +496,8 @@ export const SUMMARY_TASK_FIELDS = Object.freeze([
   'waiting_until',
   // v3.29.0: effective lease window (timing only).
   'lease_window_ms',
+  // Lease-free scheduled wake-up timestamp (timing only, no prose).
+  'scheduled_until',
 ]);
 
 /** Metadata keys the card face renders (the estimate chip). */
@@ -549,6 +552,9 @@ export function redactTaskDetails(task) {
   out.comments = [];
   out.metadata = summaryMetadata(task.metadata);
   out.activity = summaryActivity(task.agent_logs);
+  if (Array.isArray(task.runs)) {
+    out.runs = task.runs.filter((r) => r && typeof r === 'object').map(redactRunRow);
+  }
   out.details_locked = true;
   return out;
 }

@@ -22,8 +22,10 @@ import {
 } from './core.js';
 import { notify, emitTaskSignal } from './listeners.js';
 import { ACTIVE_STATUS_SET, STATUSES } from '../state-machine.js';
+import { isScheduledWakeDue, unresolvedDependencies } from '../scheduledWake.js';
 import { createLogger } from '../logger.js';
 import { randomUUID } from 'node:crypto';
+import { recordClosedRun, finalizeCandidateRuns } from '../runLedger.js';
 
 const log = createLogger('reaper');
 
@@ -600,6 +602,18 @@ export function isoFromMs(ms) {
       });
     }
 
+    // Additive per-claim run history ledger: record reclaim / circuit-breaker close.
+    if (task.claim_id) {
+      recordClosedRun(candidate, task, {
+        outcome: 'reclaimed',
+        to: candidate.status,
+        endedAtMs: nowMs,
+        agentId: fromAgent,
+        error: tripped ? `circuit_breaker_tripped:${reason}` : reason,
+      });
+      await finalizeCandidateRuns(candidate);
+    }
+
     // KB-05: persist first, then mutate memory, then notify.
     await persistApplied(getStorage(candidate.project).saveTask(candidate, projectBucket(candidate.project, candidate)), candidate,
       { kind: 'reclaimed', actor: 'system', reason, prevTask: task });
@@ -755,11 +769,87 @@ export function isoFromMs(ms) {
         }
       }
       if (reclaimed > 0) notify();
+      // Lease-free scheduled wake-ups: unowned BACKLOG or BLOCKED
+      // (block_kind === 'scheduled') cards whose scheduled_until <= nowMs.
+      // Human-only BLOCKED kinds never match isScheduledWakeDue.
+      const wakeCandidates = tasks.filter((t) => isScheduledWakeDue(t, nowMs));
+      const woken = [];
+      let wakeChanged = 0;
+      for (const t of wakeCandidates) {
+        const task = getTask(t.id, t.project);
+        if (!task || !isScheduledWakeDue(task, nowMs)) continue;
+        const candidate = structuredClone(task);
+        const priorScheduledUntil = task.scheduled_until;
+        candidate.scheduled_until = null;
+        candidate.updated = isoFromMs(nowMs);
+        candidate.version = nextVersionFor(task);
+        if (!Array.isArray(candidate.agent_logs)) candidate.agent_logs = [];
+        const unresolved = unresolvedDependencies(candidate, getTask);
+        if (unresolved.length === 0) {
+          candidate.status = STATUSES.READY;
+          if (candidate.block_kind === 'scheduled') candidate.block_kind = null;
+          candidate.agent_logs.push({
+            timestamp: candidate.updated,
+            message: `SCHEDULED WAKE — scheduled_until (${priorScheduledUntil}) elapsed; promoted to READY by system reaper.`,
+            agent_id: 'system',
+            reason: 'scheduled_wake',
+            scheduled_until: priorScheduledUntil,
+          });
+          try {
+            await persistApplied(
+              getStorage(candidate.project).saveTask(candidate, projectBucket(candidate.project, candidate)),
+              candidate,
+              { kind: 'scheduled_wake', actor: 'system', reason: 'scheduled_wake', prevTask: task },
+            );
+            updateInMemoryTask(candidate);
+            emitTaskSignal({
+              kind: 'scheduled_wake',
+              task: candidate,
+              actor: 'system',
+              reason: 'scheduled_wake',
+              ts: nowMs,
+            });
+            woken.push(compositeKey(candidate.project, candidate.id));
+            wakeChanged += 1;
+          } catch (err) {
+            if (err && err.outcomeUnknown) throw err;
+            log.error('scheduled wake failed', { project: t.project, task_id: t.id, error: err && err.message });
+          }
+        } else {
+          candidate.agent_logs.push({
+            timestamp: candidate.updated,
+            message: `SCHEDULED WAKE DEFERRED — scheduled_until (${priorScheduledUntil}) elapsed, but dependencies remain open (${unresolved.join(', ')}); cleared scheduled_until and kept waiting.`,
+            agent_id: 'system',
+            reason: 'scheduled_wake_waiting_dependency',
+            scheduled_until: priorScheduledUntil,
+            unresolved_dependencies: unresolved,
+          });
+          try {
+            await persistApplied(
+              getStorage(candidate.project).saveTask(candidate, projectBucket(candidate.project, candidate)),
+              candidate,
+              { kind: 'scheduled_wake_deferred', actor: 'system', reason: 'dependency_unsatisfied', prevTask: task },
+            );
+            updateInMemoryTask(candidate);
+            wakeChanged += 1;
+          } catch (err) {
+            if (err && err.outcomeUnknown) throw err;
+            log.error('scheduled wake defer failed', { project: t.project, task_id: t.id, error: err && err.message });
+          }
+        }
+      }
+      if (wakeChanged > 0) notify();
       // After the reclaims, so a card reclaimed in this sweep is no longer
       // covered and cannot also warn.
       const stallWarnings = sweepStallWarnings(nowMs, { stallMs, stageStallMs });
       const leaseWarnings = sweepLeaseWarnings(nowMs);
-      return { reclaimed: ids, stall_warnings: stallWarnings, lease_warnings: leaseWarnings, now: nowMs };
+      return {
+        reclaimed: ids,
+        scheduled_wakes: woken,
+        stall_warnings: stallWarnings,
+        lease_warnings: leaseWarnings,
+        now: nowMs,
+      };
     });
   }
 
