@@ -1,7 +1,7 @@
 ---
 name: kanban
 description: "Strict Kanban-first orchestrator for delegated builds, tasks, and feature workflows using agent-kanban-board. Use when managing tasks on a kanban board, orchestrating builder, reviewer, and tester agent workflows, or deploying the local agent-kanban-board server."
-version: 3.31.2
+version: 3.32.1
 ---
 
 # Kanban Orchestrator Protocol
@@ -13,7 +13,7 @@ Load this skill when a delegated build/feature task is initiated using an agent 
 - **`BLOCKED`** is privileged-only on both **entry and exit** (`canRoleTransition` in `server/state-machine.js`). Regular agent roles cannot clear `BLOCKED` via `PATCH`. Dependency auto-unlock only fires when `depends_on` is satisfied (`block_kind === 'dependency'` or untyped); cards parked with `needs_input`, `capability`, `transient`, or `scheduled` stay `BLOCKED` until a privileged caller uses `POST /tasks/:id/unblock` (resets `consecutive_reclaims` to 0, releases owner/lease, keeps `block_kind`, `block_recurrences`, `block_escalated` until `DONE`) or moves the card explicitly.
 - **`POST /tasks/:id/unblock?project=<name>`** — privileged unblock (`expected_version` / `If-Match`) transitioning `BLOCKED → READY`.
 - **Reclaim circuit breaker** — `KANBAN_MAX_RECLAIMS` (default `3`, `0` disables) tracks `consecutive_reclaims`; on threshold the reaper parks the card in `BLOCKED` with `block_kind` (`transient`/`capability`/`needs_input`/`dependency`/`scheduled`), increments `block_recurrences`, sets `block_escalated` at `>= 2`, and emits `circuit_breaker_tripped`.
-- **Hermes adoptions (v3.31.2):**
+- **Hermes adoptions (v3.31.1):**
   - **PR completion contract:** optional `completion_contract` (`'local-only'`, `'OWNER/REPO'`, or exact GitHub PR URL) and `published_pr` gate `READY_TO_SHIP → DONE` on exact-head GitHub CI (`KANBAN_GITHUB_TOKEN` for private repos; fails closed with `409 pr_contract_failed`).
   - **Run ledger:** every closed `claim_id` appends an additive row to `task.runs[]` (`handed_off`, `reclaimed`, `released`, `done`; spilled past 50 inline rows to `.runs.jsonl`; rolled up as `runs_by_harness` in `GET /api/metrics`).
   - **Handoff guard:** `KANBAN_REQUIRE_HANDOFF_EVIDENCE` (or per-transition `require_handoff_evidence: true`) requires `handoff_summary`/`summary`/`evidence` or a post-claim log on `IN_PROGRESS → IN_REVIEW` and `READY_TO_SHIP → DONE`; `created_cards` verifies declared follow-up IDs exist in the same project.

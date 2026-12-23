@@ -231,13 +231,13 @@ test('the ask helper throws a typed error carrying status + server error code', 
   assert.match(askSource, /body\?\.error/)
 })
 
-test('the Ask card maps 401/429/502-503 to specific messages', () => {
-  assert.match(aboutSource, /Wrong password\./)
-  assert.match(aboutSource, /Too many attempts — please wait a moment\./)
-  assert.match(aboutSource, /The assistant is temporarily unavailable\./)
-  assert.match(aboutSource, /err\.status === 401/)
-  assert.match(aboutSource, /err\.status === 429/)
-  assert.match(aboutSource, /err\.status === 502 \|\| err\.status === 503/)
+test('the Ask helper maps 401/429/502-503 to specific messages', () => {
+  assert.match(askSource, /Wrong password\./)
+  assert.match(askSource, /Too many attempts — please wait a moment\./)
+  assert.match(askSource, /The assistant is temporarily unavailable\./)
+  assert.match(askSource, /err\.status === 401/)
+  assert.match(askSource, /err\.status === 429/)
+  assert.match(askSource, /err\.status === 502 \|\| err\.status === 503/)
 })
 
 test('the ask scope is described as a prompt instruction, not a hard guarantee', () => {
@@ -288,12 +288,12 @@ test('Ask-the-Board is the lead feature, rendered once, in the hero', () => {
   assert.ok(heroStart > 0 && heroEnd > heroStart, 'the hero header must exist')
   assert.match(
     aboutSource.slice(heroStart, heroEnd),
-    /<AskCard \/>/,
-    'the console belongs in the hero, above the fold — not eleven chapters down',
+    /<AskCard\b[^>]*\/>/,
+    'the console CTA belongs in the hero, above the fold — not eleven chapters down',
   )
-  // Exactly one console on the page: the ask chapter cross-links up to it
-  // rather than rendering a second, duplicate form.
-  assert.equal(aboutSource.match(/<AskCard \/>/g).length, 1)
+  // Exactly one AskCard on the page: the ask chapter cross-links up to it
+  // rather than rendering a second, duplicate card.
+  assert.equal(aboutSource.match(/<AskCard\b/g).length, 1)
   assert.match(aboutSource, /chapter\.id === 'ask' &&[\s\S]{0,400}href="#top"/)
 })
 

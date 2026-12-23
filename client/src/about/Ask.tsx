@@ -1,45 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ASK_SCOPE_NOTE, ASK_UNCONFIGURED_NOTE } from '../lib/aboutContent'
-import {
-  askQuestion,
-  getAskConfig,
-  readStoredAskPass,
-  writeStoredAskPass,
-  AskError,
-} from '../lib/ask'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import { Kicker } from './primitives'
 
 /**
- * C1 (v3.12.5) — Ask-the-Board: the hero console (AskCard) and the
- * chapter-11 dual-provider figure (AskArchitectureFigure), extracted verbatim
- * from components/About.tsx. The form state and error mapping are unchanged.
+ * C1 (v3.12.5) — Ask-the-Board: the hero CTA card (AskCard) and the
+ * chapter-11 dual-provider figure (AskArchitectureFigure). Since v3.32.0 the
+ * interactive console itself lives in the password-gated slide-over
+ * `components/AskDrawer.tsx`, accessible from every view.
  */
-
-type AskConfig = Awaited<ReturnType<typeof getAskConfig>>
-type AskState =
-  | { phase: 'loading' }
-  | { phase: 'off' }
-  | { phase: 'ready'; model?: string }
-
-// Kept short on purpose: as full sentences these wrapped the chip row onto
-// three lines and pushed the Ask button below the fold.
-const SUGGESTED_QUESTIONS = [
-  { chip: 'Why claims expire', ask: 'Why do claims expire?' },
-  { chip: 'The two 409s', ask: 'What are the two different 409 responses?' },
-  { chip: 'The reaper', ask: 'What does the lease reaper do?' },
-]
-
-function messageForAskError(err: unknown): string {
-  if (err instanceof AskError) {
-    if (err.status === 401) return 'Wrong password.'
-    if (err.status === 429) return 'Too many attempts — please wait a moment.'
-    if (err.status === 502 || err.status === 503) return 'The assistant is temporarily unavailable.'
-    if (err.code === 'invalid_question') return 'Ask a question between 3 and 500 characters.'
-    return `Something went wrong (${err.status}).`
-  }
-  return 'The assistant is temporarily unavailable.'
-}
 
 export function AskArchitectureFigure() {
   const [mode, setMode] = useState<'both' | 'openrouter' | 'ollama'>('both')
@@ -299,68 +268,14 @@ export function AskArchitectureFigure() {
   )
 }
 
-export function AskCard() {
-  const [state, setState] = useState<AskState>({ phase: 'loading' })
-  const [password, setPassword] = useState(() => readStoredAskPass())
-  const [question, setQuestion] = useState('')
-  const [answer, setAnswer] = useState<string | null>(null)
-  const [answerModel, setAnswerModel] = useState<string | undefined>(undefined)
-  const [fallback, setFallback] = useState(false)
-  const [asking, setAsking] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    getAskConfig(readStoredAskPass() || undefined)
-      .then((cfg: AskConfig) => {
-        if (cancelled) return
-        setState(cfg.enabled ? { phase: 'ready', model: cfg.model } : { phase: 'off' })
-      })
-      .catch(() => {
-        if (!cancelled) setState({ phase: 'off' })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  const onPasswordChange = (value: string) => {
-    setPassword(value)
-    writeStoredAskPass(value)
-  }
-
-  const submit = async () => {
-    const q = question.trim()
-    if (!q || asking) return
-    setAsking(true)
-    setError(null)
-    setAnswer(null)
-    setFallback(false)
-    try {
-      const res = await askQuestion(q, password)
-      setAnswer(res.answer)
-      setAnswerModel(res.model)
-      // The password was accepted: the header can now show the model.
-      if (res.model) setState((prev) => (prev.phase === 'ready' ? { phase: 'ready', model: res.model } : prev))
-      setFallback(res.fallback === true)
-    } catch (err) {
-      setError(messageForAskError(err))
-    } finally {
-      setAsking(false)
-    }
-  }
-
-  if (state.phase === 'loading') {
-    return (
-      <div className="border border-line bg-surface p-4 font-mono text-[13px] text-muted">
-        Checking availability…
-      </div>
-    )
-  }
-
-  // Off is the self-hosted default (both secrets unset), so it stays a quiet
-  // note rather than a large empty console at the very top of the page.
-  if (state.phase === 'off') {
+export function AskCard({
+  askEnabled,
+  onOpenAsk,
+}: {
+  askEnabled?: boolean
+  onOpenAsk?: () => void
+}) {
+  if (askEnabled === false) {
     return (
       <div className="border border-line bg-surface p-4">
         <Kicker>Ask the board · not configured here</Kicker>
@@ -369,9 +284,6 @@ export function AskCard() {
     )
   }
 
-  const trimmed = question.trim()
-  const questionTooShort = trimmed.length > 0 && trimmed.length < 3
-
   return (
     <div className="border border-line bg-surface">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-muted-bg/30 px-4 py-2.5">
@@ -379,98 +291,34 @@ export function AskCard() {
           <span className="inline-block h-2.5 w-2.5 bg-live" aria-hidden="true" />
           <Kicker>Ask the board</Kicker>
         </div>
-        {state.model && (
-          <span className="font-mono text-[13px] text-muted">{state.model}</span>
-        )}
+        <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
+          Owner-only drawer
+        </span>
       </div>
 
       <div className="p-4 sm:p-5">
-        {/* The question leads: it is what the reader came for. The password is
-            a gate on the endpoint, so it sits under the button as a condition
-            of sending, not as the first thing asked for. */}
-        <label className="block">
-          <span className="sr-only">Your question about this board</span>
-          <textarea
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') submit()
-            }}
-            rows={3}
-            maxLength={500}
-            className="w-full resize-y border border-line bg-bg px-3.5 py-3 text-base leading-relaxed text-ink focus:border-live"
-            placeholder="Ask anything about how this board works — why claims expire, what the reaper does, how a 409 happens…"
-          />
-        </label>
-
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span className="font-mono text-[13px] uppercase tracking-wider text-muted">Try</span>
-          {SUGGESTED_QUESTIONS.map((sq) => (
-            <button
-              key={sq.chip}
-              type="button"
-              onClick={() => setQuestion(sq.ask)}
-              className="border border-line bg-muted-bg/50 px-2.5 py-1 font-mono text-[13px] text-muted transition-colors hover:border-ink hover:text-ink pointer-coarse:min-h-11"
-            >
-              {sq.chip}
-            </button>
-          ))}
-        </div>
+        <p className="text-[15.5px] leading-relaxed text-ink">
+          Ask-the-Board now lives in a persistent, password-gated chat drawer so you can ask
+          multi-turn questions about cards, leases, conflicts, and architecture from any view.
+        </p>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={submit}
-            disabled={asking || !trimmed || questionTooShort}
-            className="inline-flex items-center border border-ink bg-ink px-5 py-2.5 font-mono text-[13px] font-medium uppercase tracking-wider text-bg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-11"
-          >
-            {asking ? 'Asking…' : 'Ask →'}
-          </button>
-          <label className="flex min-w-[13rem] flex-1 items-center gap-2 border border-line bg-bg px-3 py-2">
-            <span className="sr-only">Shared access password</span>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => onPasswordChange(e.target.value)}
-              autoComplete="off"
-              className="min-w-0 flex-1 bg-transparent font-mono text-[15px] text-ink"
-              placeholder="access password"
-            />
-          </label>
-          <span className="font-mono text-[13px] tabular-nums text-muted">{trimmed.length}/500</span>
-        </div>
-
-        {error && (
-          <p className="mt-3.5 border-l-2 border-warn pl-3.5 text-[15px] text-warn">{error}</p>
-        )}
-
-        {answer && (
-          <div className="mt-5 border-t border-line pt-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <Kicker>Answer</Kicker>
-              {answerModel && (
-                <span className="font-mono text-[13px] text-muted">via {answerModel}</span>
-              )}
-              {fallback && (
-                <span className="border border-warn px-2 py-0.5 font-mono text-[12px] uppercase tracking-wider text-warn">
-                  live figures unavailable
-                </span>
-              )}
-            </div>
-            <div
-              className="mt-2.5 overflow-auto overscroll-contain pr-2 border border-line/40 bg-bg/50 p-3.5"
-              style={{ maxHeight: '24rem' }}
+          {onOpenAsk && (
+            <button
+              type="button"
+              onClick={onOpenAsk}
+              className="inline-flex items-center border border-ink bg-ink px-5 py-2.5 font-mono text-[13px] font-medium uppercase tracking-wider text-bg transition-opacity hover:opacity-90 pointer-coarse:min-h-11"
             >
-              <p className="whitespace-pre-wrap text-[16.5px] leading-relaxed text-ink">{answer}</p>
-            </div>
-          </div>
-        )}
-
-        <p className="mt-4 border-t border-line/60 pt-3 text-[15.5px] leading-relaxed text-muted">
-          {ASK_SCOPE_NOTE}{' '}
-          <a href="#ask" className="text-live underline underline-offset-2">
+              Open Ask chat →
+            </button>
+          )}
+          <a href="#ask" className="font-mono text-[13px] text-live underline underline-offset-2">
             How it works →
           </a>
+        </div>
+
+        <p className="mt-4 border-t border-line/60 pt-3 text-[14px] leading-relaxed text-muted">
+          {ASK_SCOPE_NOTE}
         </p>
       </div>
     </div>

@@ -6,7 +6,7 @@ UI header is read live from `server/package.json` via `GET /api/health`, so a
 version bump here is what the running board reports.
 
 Release boundaries are also tagged in git (`v0.1.0`, `v1.0.0`, `v2.0.0`,
-`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`, `v3.24.0`, `v3.25.0`, `v3.25.1`, `v3.26.0`, `v3.27.0`, `v3.28.0`, `v3.29.0`, `v3.29.1`, `v3.29.2`, `v3.29.3`, `v3.29.4`, `v3.29.5`, `v3.29.6`, `v3.30.0`, `v3.31.0`, `v3.31.1`, `v3.31.2`) — see `git tag -n`.
+`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`, `v3.24.0`, `v3.25.0`, `v3.25.1`, `v3.26.0`, `v3.27.0`, `v3.28.0`, `v3.29.0`, `v3.29.1`, `v3.29.2`, `v3.29.3`, `v3.29.4`, `v3.29.5`, `v3.29.6`, `v3.30.0`, `v3.31.0`, `v3.31.1`, `v3.32.0`, `v3.32.1`) — see `git tag -n`.
 
 **Versioning policy.** Every user-visible change bumps `server/package.json`
 (the UI reads it live), with the same number mirrored into the root
@@ -16,10 +16,40 @@ the **major** version. Each release gets a `## [x.y.z] — YYYY-MM-DD` section
 here **and** an annotated git tag. Do not let work accumulate under
 `## [Unreleased]` across a shipped change.
 
-## [3.31.2] - 2026-12-23
+## [3.32.1] - 2026-12-23
 
 ### Fixed
 - **Telegram `/ask` answers render as formatted text.** The reply used to HTML-escape the model's Markdown and send it unchanged, so the chat showed literal `**` markers, backticks and pipe-table rows. A new converter (`server/telegramMarkdown.js`) rewrites the answer into Telegram's HTML subset before sending: bold, italic, strikethrough, inline code, fenced code (`<pre>`), `http(s)` links, headings (bold lines), bullet / numbered / task lists and blockquotes. Telegram has no tables, so each body row of a pipe table becomes one bullet line (`• <b>first cell</b> · second · third`) and the header and separator rows are dropped. All input is HTML-escaped before any tag is added, inline spans cannot cross, and an answer whose converted form is not well formed falls back to the plain escaped text. Covered by `server/test/kanban.telegrammarkdown.test.js`.
+
+## [3.32.0] - 2026-12-23
+
+Ask-the-Board chatbot upgrade: multi-turn conversation history, short/deep response modes, deterministic zero-LLM fast-path, rule-first topic guard with optional fact-check pass and citation validation, AskDrawer UI with safe markdown rendering, and offline evaluation harness.
+
+### Added
+
+- **Multi-turn chat, modes & fast-path (`server/routes/ask.js`, `server/askFastPath.js`):**
+  - `POST /api/ask` now accepts validated, capped `history[]` (`MAX_HISTORY_TURNS = 6`, `MAX_HISTORY_ENTRY_CHARS = 1500`, `MAX_HISTORY_TOTAL_CHARS = 6000`) and `mode: 'short' | 'deep'` (defaults to `short`).
+  - Deterministic zero-LLM fast-path (`tryAskFastPath`) answers exact board status/column-count, blocked-list, and health/version/deploy-drift queries directly from the in-process store without calling the LLM or spending rate-limit quota.
+  - Specific safe error codes (`ollama_offline`, `model_not_found`, `upstream_auth_error`, `upstream_rate_limit`, `empty_answer`, `timeout`, `gateway_error`) alongside backwards-compatible `error` field.
+  - Structured metadata-only request logging (`[kanban ask] request {...}`) recording provider, model, mode, history_turns, prompt_tokens_est, latency_ms, fast_path, and status — never question, answer, password, or API key.
+- **Topic guard, citation validator & verify pass (`server/askGuard.js`, wired into `server/routes/ask.js`):**
+  - Rule-first `checkAskTopic(question)` declines prompt-override/jailbreak, secret-extraction, and obvious off-task requests before fast-path or LLM invocation (zero billable charge, returns `{ provider: 'guard', model: 'rule', declined: true, verified: true, sources: [] }`).
+  - Optional second-pass fact-check via `KANBAN_ASK_VERIFY_PASS=1` runs `verifyDraftAnswer()` at `temperature: 0` with `max_tokens + 400` against the same source context and degrades safely to the draft with `verified: false` on error/empty output.
+  - Code-checked `validateAndExtractCitations()` strips unknown `[file:...]` and `[card:...]` citations, reports `dropped_citations`, and returns deduplicated `sources[]` built strictly from valid IDs.
+- **AskDrawer UI & SafeMarkdown (`client/src/components/AskDrawer.tsx`, `client/src/components/SafeMarkdown.tsx`, `client/src/lib/ask.ts`):**
+  - Slide-over chat drawer supporting multi-turn conversation, Short/Deep mode toggle, deterministic/guard/verified badges, source citation chips, and keyboard focus management.
+  - Zero-`dangerouslySetInnerHTML` markdown renderer (`SafeMarkdown.tsx`) for headings, lists, inline code, fenced code blocks, bold/italic, and safe links.
+- **Evaluation harness (`scripts/eval-ask.mjs`, `scripts/eval/ask-questions.json`):**
+  - Frozen question dataset with SHA-256 hash verification, refusal detection, citation validation, fast-path scoring, and aggregate metrics reporting.
+
+### Configuration
+
+- New env var (documented in `.env.example` and `docs/CONFIGURATION.md`): `KANBAN_ASK_VERIFY_PASS`.
+
+### Tests
+
+- Added `server/test/kanban.askchat.test.js`, `server/test/kanban.askguard.test.js`, `server/test/kanban.askeval.test.js`, and `client/src/lib/askDrawer.test.mjs`.
+- Updated `TRUST_METRICS` in `client/src/lib/aboutContent.ts` to `1683` server / `495` client tests.
 
 ## [3.31.1] - 2026-12-23
 
