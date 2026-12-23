@@ -2,7 +2,7 @@ import { memo } from 'react'
 import type { Task } from '../types'
 import StatusBadge from './StatusBadge'
 import SeverityDot from './SeverityDot'
-import { statusStyle } from '../status.js'
+import { statusStyle, normalizeStatus } from '../status.js'
 import { formatStageOwners } from '../lib/stageOwners'
 import { harnessChipLabel, harnessChipTitle } from '../lib/harness'
 import { decodeStored } from '../sanitize'
@@ -85,6 +85,15 @@ function WaitChip({ task }: { task: Task }) {
   )
 }
 
+// Human-readable labels for circuit-breaker block kinds (sentence case).
+const BLOCK_KIND_LABELS: Record<string, string> = {
+  dependency: 'dependency',
+  needs_input: 'needs input',
+  capability: 'capability',
+  transient: 'transient',
+  scheduled: 'scheduled',
+}
+
 function TaskCard({
   task,
   onOpen,
@@ -100,6 +109,9 @@ function TaskCard({
   // v3.25.0: the reaper's reclaims, on the card (not only in Portfolio).
   const reclaim = reclaimBadge(task)
   const stallChecked = task.stall_deadline_at != null
+  const isBlocked = normalizeStatus(task.status) === 'BLOCKED'
+  const blockKindLabel = isBlocked && task.block_kind ? (BLOCK_KIND_LABELS[task.block_kind] ?? task.block_kind.replace(/_/g, ' ')) : null
+  const isBlockEscalated = isBlocked && (task.block_escalated === true || (task.block_recurrences ?? 0) >= 2)
 
   return (
     <div
@@ -198,6 +210,15 @@ function TaskCard({
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {stallChecked && <StallChip task={task} />}
           {task.waiting_until && <WaitChip task={task} />}
+          {blockKindLabel && (
+            <span
+              data-testid="block-kind-badge"
+              className={`shrink-0 border px-1 py-0.5 font-sans text-[11px] leading-4 ${isBlockEscalated ? 'border-fail bg-fail-bg text-fail' : 'border-warn bg-warn-bg text-warn'}`}
+              title={`Blocked (${blockKindLabel})${isBlockEscalated ? ' — escalated' : ''}`}
+            >
+              {blockKindLabel}{isBlockEscalated ? ' · !' : ''}
+            </span>
+          )}
           {reclaim && (
             <span
               data-testid="reclaim-badge"

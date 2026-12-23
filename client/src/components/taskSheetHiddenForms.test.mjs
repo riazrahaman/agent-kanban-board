@@ -60,7 +60,7 @@ test('the hidden controls are commented out with a restore note, not deleted', (
 })
 
 test('handlers, state and API calls stay compiled and referenced', () => {
-  assert.match(sheet, /import \{ addComment, appendLog, assignTask \} from '\.\.\/api'/)
+  assert.match(sheet, /import \{ addComment, appendLog, assignTask, ConflictError, unblockTask \} from '\.\.\/api'/)
   for (const fn of ['handleAssign', 'handleSubmit', 'handleComment']) {
     assert.match(live, new RegExp(`async function ${fn}\\(`), `${fn} must be kept`)
     assert.match(live, new RegExp(`^  void ${fn}$`, 'm'), `${fn} must stay referenced (void) while its control is hidden`)

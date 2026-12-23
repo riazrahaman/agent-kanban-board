@@ -81,26 +81,12 @@ export function scrubSecret(text, secret) {
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * POST one sendMessage. Resolves to
- *   { ok: true,  status, attempts }
- *   { ok: false, status | null, networkError, description, attempts }
- * where `description` is Telegram's own error text with the token scrubbed
- * (still untrusted: the caller must sanitise it before logging). Never rejects.
- *
- * @param {object} opts
- * @param {string} opts.botToken
- * @param {string} opts.chatId
- * @param {string} opts.text      Telegram-HTML, already escaped and <= 4096 chars
- * @param {string} [opts.apiUrl]  Bot API base (default https://api.telegram.org)
- * @param {typeof fetch} [opts.fetchImpl]
- * @param {(ms:number)=>Promise<void>} [opts.sleep]
- * @param {number} [opts.timeoutMs]
- * @param {number} [opts.maxRetryAfterS]
+ * Shared Bot API POST helper with timeout, secret scrubbing, and 429 pause.
  */
-export async function sendTelegramMessage({
+async function postTelegramApi({
   botToken,
-  chatId,
-  text,
+  method,
+  payload,
   apiUrl = DEFAULT_TELEGRAM_API_URL,
   fetchImpl = globalThis.fetch,
   sleep = defaultSleep,
@@ -120,13 +106,8 @@ export async function sendTelegramMessage({
   }
 
   const base = String(apiUrl || DEFAULT_TELEGRAM_API_URL).replace(/\/+$/, '');
-  const url = `${base}/bot${botToken}/sendMessage`;
-  const body = JSON.stringify({
-    chat_id: chatId,
-    text,
-    parse_mode: 'HTML',
-    disable_web_page_preview: true,
-  });
+  const url = `${base}/bot${botToken}/${method}`;
+  const body = JSON.stringify(payload);
 
   let attempts = 0;
   for (;;) {
@@ -169,7 +150,11 @@ export async function sendTelegramMessage({
       }
     }
 
-    if (res.ok && data && data.ok === true) return { ok: true, status: res.status, attempts };
+    if (res.ok && data && data.ok === true) {
+      const out = { ok: true, status: res.status, attempts };
+      if (data.result !== undefined) out.result = data.result;
+      return out;
+    }
 
     const description =
       data && typeof data.description === 'string'
@@ -185,4 +170,128 @@ export async function sendTelegramMessage({
       attempts,
     };
   }
+}
+
+/**
+ * POST one sendMessage. Resolves to
+ *   { ok: true,  status, attempts, result? }
+ *   { ok: false, status | null, networkError, description, attempts }
+ * where `description` is Telegram's own error text with the token scrubbed
+ * (still untrusted: the caller must sanitise it before logging). Never rejects.
+ *
+ * @param {object} opts
+ * @param {string} opts.botToken
+ * @param {string} opts.chatId
+ * @param {string} opts.text      Telegram-HTML, already escaped and <= 4096 chars
+ * @param {object} [opts.replyMarkup] Optional Telegram reply_markup object (e.g. inline_keyboard)
+ * @param {string} [opts.apiUrl]  Bot API base (default https://api.telegram.org)
+ * @param {typeof fetch} [opts.fetchImpl]
+ * @param {(ms:number)=>Promise<void>} [opts.sleep]
+ * @param {number} [opts.timeoutMs]
+ * @param {number} [opts.maxRetryAfterS]
+ */
+export async function sendTelegramMessage({
+  botToken,
+  chatId,
+  text,
+  replyMarkup,
+  apiUrl = DEFAULT_TELEGRAM_API_URL,
+  fetchImpl = globalThis.fetch,
+  sleep = defaultSleep,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRetryAfterS = DEFAULT_MAX_RETRY_AFTER_S,
+  now = Date.now,
+} = {}) {
+  const payload = {
+    chat_id: chatId,
+    text,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  };
+  if (replyMarkup !== undefined && replyMarkup !== null) {
+    payload.reply_markup = replyMarkup;
+  }
+  return postTelegramApi({
+    botToken,
+    method: 'sendMessage',
+    payload,
+    apiUrl,
+    fetchImpl,
+    sleep,
+    timeoutMs,
+    maxRetryAfterS,
+    now,
+  });
+}
+
+/**
+ * POST answerCallbackQuery to acknowledge an inline keyboard tap.
+ * Reuses secret scrubbing, timeout, and the shared 429 pause. Never rejects.
+ */
+export async function answerCallbackQuery({
+  botToken,
+  callbackQueryId,
+  text,
+  showAlert = false,
+  apiUrl = DEFAULT_TELEGRAM_API_URL,
+  fetchImpl = globalThis.fetch,
+  sleep = defaultSleep,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRetryAfterS = DEFAULT_MAX_RETRY_AFTER_S,
+  now = Date.now,
+} = {}) {
+  const payload = { callback_query_id: callbackQueryId };
+  if (text !== undefined && text !== null) payload.text = String(text);
+  if (showAlert) payload.show_alert = true;
+  return postTelegramApi({
+    botToken,
+    method: 'answerCallbackQuery',
+    payload,
+    apiUrl,
+    fetchImpl,
+    sleep,
+    timeoutMs,
+    maxRetryAfterS,
+    now,
+  });
+}
+
+/**
+ * POST editMessageText to update an existing bot message (e.g. after a button press).
+ * Reuses secret scrubbing, timeout, and the shared 429 pause. Never rejects.
+ */
+export async function editTelegramMessageText({
+  botToken,
+  chatId,
+  messageId,
+  text,
+  replyMarkup,
+  apiUrl = DEFAULT_TELEGRAM_API_URL,
+  fetchImpl = globalThis.fetch,
+  sleep = defaultSleep,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRetryAfterS = DEFAULT_MAX_RETRY_AFTER_S,
+  now = Date.now,
+} = {}) {
+  const payload = {
+    chat_id: chatId,
+    message_id: messageId,
+    text,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  };
+  if (replyMarkup !== undefined && replyMarkup !== null) {
+    payload.reply_markup = replyMarkup;
+  }
+  return postTelegramApi({
+    botToken,
+    method: 'editMessageText',
+    payload,
+    apiUrl,
+    fetchImpl,
+    sleep,
+    timeoutMs,
+    maxRetryAfterS,
+    now,
+  });
 }

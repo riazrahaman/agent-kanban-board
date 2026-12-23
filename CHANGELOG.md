@@ -6,7 +6,7 @@ UI header is read live from `server/package.json` via `GET /api/health`, so a
 version bump here is what the running board reports.
 
 Release boundaries are also tagged in git (`v0.1.0`, `v1.0.0`, `v2.0.0`,
-`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`, `v3.24.0`, `v3.25.0`, `v3.25.1`, `v3.26.0`, `v3.27.0`, `v3.28.0`, `v3.29.0`, `v3.29.1`, `v3.29.2`, `v3.29.3`, `v3.29.4`, `v3.29.5`, `v3.29.6`) — see `git tag -n`.
+`v2.1.0`, `v2.1.1`, `v2.1.2`, `v2.2.0`, `v2.3.0`, `v2.3.1`, `v2.3.2`, `v2.3.3`, `v2.3.4`, `v2.3.5`, `v2.3.6`, `v2.3.7`, `v2.3.8`, `v2.3.9`, `v2.3.10`, `v2.3.11`, `v2.3.12`, `v2.3.13`, `v2.4.0`, `v2.5.0`, `v2.5.1`, `v2.5.2`, `v2.5.3`, `v2.5.4`, `v2.5.5`, `v2.5.6`, `v2.5.7`, `v2.5.8`, `v2.5.9`, `v2.5.10`, `v2.6.0`, `v2.7.0`, `v2.8.0`, `v2.9.0`, `v2.9.1`, `v2.10.0`, `v2.11.0`, `v2.12.0`, `v2.13.0`, `v2.14.0`, `v2.14.1`, `v2.14.2`, `v2.14.3`, `v2.14.4`, `v2.14.5`, `v2.15.0`, `v2.15.1`, `v2.15.2`, `v2.15.3`, `v2.15.4`, `v2.15.5`, `v2.15.6`, `v2.15.7`, `v2.15.8`, `v2.15.9`, `v2.15.10`, `v2.15.11`, `v2.16.0`, `v2.16.1`, `v2.16.2`, `v2.16.3`, `v2.17.0`, `v3.0.0`, `v3.1.0`, `v3.1.1`, `v3.2.0`, `v3.2.1`, `v3.2.2`, `v3.2.3`, `v3.2.4`, `v3.2.5`, `v3.3.0`, `v3.4.0`, `v3.5.0`, `v3.5.1`, `v3.5.2`, `v3.6.0`, `v3.6.1`, `v3.6.2`, `v3.6.3`, `v3.6.4`, `v3.7.0`, `v3.7.1`, `v3.7.2`, `v3.8.0`, `v3.8.3`, `v3.9.0`, `v3.9.1`, `v3.9.2`, `v3.9.3`, `v3.9.4`, `v3.9.5`, `v3.9.6`, `v3.10.0`, `v3.10.1`, `v3.10.2`, `v3.10.3`, `v3.10.4`, `v3.10.5`, `v3.11.0`, `v3.11.1`, `v3.11.2`, `v3.12.0`, `v3.12.1`, `v3.12.2`, `v3.12.3`, `v3.12.4`, `v3.12.5`, `v3.12.6`, `v3.12.7`, `v3.12.8`, `v3.12.9`, `v3.12.10`, `v3.13.0`, `v3.14.0`, `v3.14.1`, `v3.15.0`, `v3.16.0`, `v3.16.1`, `v3.16.2`, `v3.16.3`, `v3.16.4`, `v3.17.0`, `v3.17.1`, `v3.17.2`, `v3.18.0`, `v3.18.1`, `v3.18.2`, `v3.19.0`, `v3.19.1`, `v3.20.0`, `v3.21.0`, `v3.21.1`, `v3.22.0`, `v3.22.1`, `v3.23.0`, `v3.23.1`, `v3.23.2`, `v3.23.3`, `v3.24.0`, `v3.25.0`, `v3.25.1`, `v3.26.0`, `v3.27.0`, `v3.28.0`, `v3.29.0`, `v3.29.1`, `v3.29.2`, `v3.29.3`, `v3.29.4`, `v3.29.5`, `v3.29.6`, `v3.30.0`) — see `git tag -n`.
 
 **Versioning policy.** Every user-visible change bumps `server/package.json`
 (the UI reads it live), with the same number mirrored into the root
@@ -15,6 +15,29 @@ compatible fixes and polish bump the **patch** version; breaking changes bump
 the **major** version. Each release gets a `## [x.y.z] — YYYY-MM-DD` section
 here **and** an annotated git tag. Do not let work accumulate under
 `## [Unreleased]` across a shipped change.
+
+## [3.30.0] - 2026-12-22
+
+Reclaim circuit breaker, `BLOCKED` exit hardening, two-way Telegram control bot, and `block_kind` / Unblock UI.
+
+### Added
+
+- **`blocked-exit-and-autounlock-guard`:** `canRoleTransition` in `server/state-machine.js` denies `BLOCKED` exit for regular agent roles (privileged-only entry and exit). Dependency auto-unlock fires only for `block_kind === 'dependency'` or untyped (`null`) blocks.
+- **`reclaim-circuit-breaker-block-kind`:** typed `block_kind` (`dependency`, `needs_input`, `capability`, `transient`, `scheduled`), server-owned `consecutive_reclaims`, `block_recurrences`, `block_escalated`, optional per-card `max_retries`, `KANBAN_MAX_RECLAIMS` (default `3`, `0` disables), `circuit_breaker_tripped` signal/log, and privileged `POST /api/tasks/:id/unblock` (`expected_version` / `If-Match`).
+- **`telegram-webhook-foundation`:** fail-closed `POST /api/telegram/webhook` (`server/routes/telegramWebhook.js`) mounted before auth/rate-limit middleware; requires `KANBAN_TELEGRAM_BOT_TOKEN`, `KANBAN_TELEGRAM_CHAT_ID`, `KANBAN_TELEGRAM_WEBHOOK_SECRET`, and `KANBAN_TELEGRAM_ALLOWED_USER_IDS`; constant-time secret check; enforces both `chat.id` and `from.id`; refuses destructive commands; audits `actor: "tg:<user_id>"` with `adminCredential: false`.
+- **`telegram-query-commands`:** in-process read-only Telegram commands (`server/routes/telegramCommands.js`): `/status`, `/blocked`, `/stalled`, `/card`, `/logs`, `/metrics`, `/health`.
+- **`telegram-inline-unblock-and-actions`:** safe Telegram actions (`server/routes/telegramActions.js`): `/unblock`, `/block`, `/comment`, `/assign`, `/priority`, `/backup`, inline callbacks (`unblock:*`, `logs:*`), and reply-to-alert comment routing.
+- **`telegram-ask-and-daily-digest`:** `/ask <question>` reusing `server/askKnowledge.js` in-process (`server/routes/telegramAsk.js`) with ASCII-only header hygiene, plus optional periodic Telegram digest (`server/telegramDigest.js`, `KANBAN_TELEGRAM_DIGEST_INTERVAL_MS`, default `0` = disabled).
+- **`tasksheet-unblock-button-ui`:** `block_kind` badge and escalated indicator on `TaskCard.tsx`, plus breaker summary and token-gated `Unblock → Ready` button in `TaskSheet.tsx` backed by `unblockTask()` in `client/src/api.ts`.
+
+### Configuration
+
+- New env vars (documented in `.env.example` and `docs/CONFIGURATION.md`): `KANBAN_MAX_RECLAIMS`, `KANBAN_TELEGRAM_WEBHOOK_SECRET`, `KANBAN_TELEGRAM_ALLOWED_USER_IDS`, `KANBAN_TELEGRAM_API_URL`, `KANBAN_TELEGRAM_DIGEST_INTERVAL_MS`.
+
+### Documentation & CI
+
+- Bumped version pins across `package.json`, `server/package.json`, `server/package-lock.json`, `docs/SYSTEM_DESIGN_AND_ARCHITECTURE.md`, `docs/USER_AND_OPERATOR_MANUAL.md`, `docs/PRESENTER_RUNBOOK.md`, `docs/presentation/index.html`, `docs/presentation/deck/slides/cover.html`, `skills/kanban/SKILL.md`, `docs/FILE_BY_FILE_EXPLANATION.md`, and `README.md`.
+- `.github/workflows/ci.yml`: added `KANBAN_TELEGRAM_API_URL`, `KANBAN_TELEGRAM_DIGEST_INTERVAL_MS=0`, `KANBAN_MAX_RECLAIMS=3` to the layout guard env, unset webhook vars on the feature-OFF server, and seeded a `BLOCKED` card with `block_kind: 'needs_input'`.
 
 ## [3.29.6] - 2026-12-22
 

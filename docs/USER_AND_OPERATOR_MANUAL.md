@@ -1,7 +1,7 @@
 # Agent Kanban Board — User & Operator Manual
 
 **Audience:** AI Swarm Architects, Autonomous Loop Runners, DevOps Engineers, and Human Operators  
-**System:** Agent Kanban Board v3.29.6
+**System:** Agent Kanban Board v3.30.0
 
 ---
 
@@ -941,3 +941,56 @@ Every remote/untrusted value that reaches one of these lines — Telegram's `des
   git status
   git add . && git commit -m "ops(recovery): reconcile uncommitted card state"
   ```
+
+---
+
+## 9. Reclaim Circuit Breaker & Two-Way Telegram Control Bot (v3.30.0)
+
+### 9.1 Configuration Variables
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `KANBAN_MAX_RECLAIMS` | `3` | Consecutive reclaims before the circuit breaker parks a card in `BLOCKED` (`0` disables; invalid/negative falls back to `3`). Per-card `max_retries` overrides it. |
+| `KANBAN_TELEGRAM_WEBHOOK_SECRET` | unset | Shared secret verified in constant time against `X-Telegram-Bot-Api-Secret-Token` on `POST /api/telegram/webhook`. Required to enable the webhook. |
+| `KANBAN_TELEGRAM_ALLOWED_USER_IDS` | unset | Comma-separated numeric Telegram user IDs allowed to invoke bot commands/callbacks. Required to enable the webhook. |
+| `KANBAN_TELEGRAM_API_URL` | `https://api.telegram.org` | Optional Bot API base URL override for local stubs only. Ignored (with startup warning) in production / Railway. |
+| `KANBAN_TELEGRAM_DIGEST_INTERVAL_MS` | `0` | Optional periodic Telegram digest interval in ms (`0` disables; invalid/negative treated as `0`). Needs bot token + chat id. |
+
+The inbound webhook stays **off (404)** until `KANBAN_TELEGRAM_BOT_TOKEN`, `KANBAN_TELEGRAM_CHAT_ID`, `KANBAN_TELEGRAM_WEBHOOK_SECRET`, and `KANBAN_TELEGRAM_ALLOWED_USER_IDS` are all set.
+
+### 9.2 Unblocking Cards (`POST /api/tasks/:id/unblock`)
+
+Regular agent roles cannot exit `BLOCKED` via `PATCH`. Privileged callers (or the Telegram `/unblock` command / inline button / UI `Unblock → Ready` button with a stored token) call:
+
+```bash
+curl -X POST "http://localhost:4000/api/tasks/<id>/unblock?project=<name>" \
+  -H "Authorization: Bearer $KANBAN_ADMIN_TOKEN" \
+  -H "X-Agent-Id: operator" \
+  -H "X-Agent-Harness: agy" \
+  -H "If-Match: <version>" \
+  -H "Content-Type: application/json" \
+  -d '{"expected_version": <version>, "reason": "input provided"}'
+```
+
+Unblocking moves the card to `READY`, resets `consecutive_reclaims` to `0`, releases any stale owner/lease/claim, and keeps `block_kind`, `block_recurrences`, and `block_escalated` until the card reaches `DONE`.
+
+### 9.3 Telegram Bot Commands
+
+| Command | Mode | Description |
+| :--- | :--- | :--- |
+| `/status [project]` | read-only | Live column counts |
+| `/blocked [project]` | read-only | `BLOCKED` cards with `block_kind`, age, and ref hint |
+| `/stalled [project]` | read-only | Cards nearing stall/lease deadlines or `waiting_until` |
+| `/card <project:id>` | read-only | Card summary (status, owner, harness, reclaims) |
+| `/logs <project:id>` | read-only | Last 10 log entries (HTML-escaped, ≤ 4096 chars) |
+| `/metrics [project]` | read-only | Active agents, done count, cycle time, reclaims |
+| `/health` | read-only | Version, backup freshness, deploy drift, credential map |
+| `/unblock <project:id> [note]` | action | Move `BLOCKED` card to `READY` and reset `consecutive_reclaims` |
+| `/block <project:id> <reason>` | action | Park card in `BLOCKED` |
+| `/comment <project:id> <text>` | action | Append comment (replying to an alert message also routes here) |
+| `/assign <project:id> <agent>` | action | Assign card to an agent |
+| `/priority <project:id> high\|medium\|low` | action | Change card priority |
+| `/backup` | action | Trigger an immediate backup snapshot |
+| `/ask <question>` | read-only | Ask-the-Board Q&A in-process via `askKnowledge.js` |
+
+Destructive commands (`/delete`, `/purge`, `/hard-delete`, `/rm`) are always refused.

@@ -241,6 +241,7 @@ export {
   getMaxLeaseMs,
   getProgressStallMs,
   getStageStallMs,
+  getMaxReclaims,
   stallWindowMsFor,
   stallDeadlineMsFor,
   withStallFields,
@@ -358,6 +359,11 @@ export async function loadStore() {
     // §2.4: backfill lease fields so the reaper math is total on legacy data.
     if (t.claim_expires_at === undefined) t.claim_expires_at = null;
     if (t.reclaim_count === undefined) t.reclaim_count = 0;
+    // Reclaim circuit-breaker fields: total on legacy records.
+    if (t.block_kind === undefined) t.block_kind = null;
+    if (!Number.isInteger(t.consecutive_reclaims) || t.consecutive_reclaims < 0) t.consecutive_reclaims = 0;
+    if (!Number.isInteger(t.block_recurrences) || t.block_recurrences < 0) t.block_recurrences = 0;
+    if (typeof t.block_escalated !== 'boolean') t.block_escalated = t.block_recurrences >= 2;
   }
 
   for (const t of loaded) {
@@ -567,6 +573,14 @@ export async function createTask(data = {}, projectArg, { caller = {} } = {}) {
     if (priorityError) {
       return { error: priorityError, status: 400 };
     }
+    const blockKindError = validateBlockKind(data.block_kind);
+    if (blockKindError) {
+      return { error: blockKindError, status: 400 };
+    }
+    const maxRetriesError = validateMaxRetries(data.max_retries);
+    if (maxRetriesError) {
+      return { error: maxRetriesError, status: 400 };
+    }
     // BUG-05 (v2.5.8): bound the prose fields. Live data tops out near a
     // 100-char title and a 2.5k description; these caps leave generous
     // headroom while refusing a 90k-char title that would bloat every
@@ -695,6 +709,14 @@ export async function createTask(data = {}, projectArg, { caller = {} } = {}) {
       agent_logs: [],
       comments: [],
       metadata: data.metadata || {},
+      // Reclaim circuit-breaker fields: counters/flag are strictly server-owned.
+      block_kind: typeof data.block_kind === 'string' && data.block_kind.trim() !== ''
+        ? data.block_kind.trim().toLowerCase()
+        : null,
+      consecutive_reclaims: 0,
+      block_recurrences: 0,
+      block_escalated: false,
+      ...(data.max_retries !== undefined ? { max_retries: data.max_retries } : {}),
       created_at: now,
       completed_at: status === STATUSES.DONE ? now : undefined,
       updated: now,
@@ -891,6 +913,13 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
         candidate.claim_expires_at = null;
         candidate.claim_lease_ms = null;
       }
+
+      // Mirror POST /api/tasks/:id/unblock on privileged PATCH BLOCKED -> READY:
+      // reset retry budget (consecutive_reclaims = 0), keep block_kind /
+      // block_recurrences / block_escalated until DONE.
+      if (wasStatus === STATUSES.BLOCKED && nextStatus === STATUSES.READY) {
+        candidate.consecutive_reclaims = 0;
+      }
      }
 
      // §2.8: anchor completion time on the transition into DONE. COR-07: a
@@ -898,6 +927,35 @@ export async function patchTask(id, patch, { caller = {}, project: projectArg } 
      // earlier life of the card must not survive); a DONE -> DONE edit keeps it.
     if (candidate.status === STATUSES.DONE && (wasStatus !== STATUSES.DONE || !candidate.completed_at)) {
      candidate.completed_at = new Date().toISOString();
+    }
+    // Reset reclaim circuit-breaker state when a task reaches DONE.
+    if (candidate.status === STATUSES.DONE && wasStatus !== STATUSES.DONE) {
+      candidate.consecutive_reclaims = 0;
+      candidate.block_recurrences = 0;
+      candidate.block_kind = null;
+      candidate.block_escalated = false;
+    }
+
+    // Circuit-breaker metadata: privileged callers may set/clear block_kind or
+    // max_retries; consecutive_reclaims, block_recurrences, and block_escalated
+    // are strictly server-owned (ignored/not in allowed).
+    if ('block_kind' in patch) {
+      if (!callerIsPrivileged(caller)) {
+        return { error: 'Forbidden: privileged role required to set block_kind', status: 403 };
+      }
+      const blockKindError = validateBlockKind(patch.block_kind);
+      if (blockKindError) return { error: blockKindError, status: 400 };
+      candidate.block_kind = (patch.block_kind === null || patch.block_kind === '')
+        ? null
+        : patch.block_kind.trim().toLowerCase();
+    }
+    if ('max_retries' in patch) {
+      if (!callerIsPrivileged(caller)) {
+        return { error: 'Forbidden: privileged role required to set max_retries', status: 403 };
+      }
+      const maxRetriesError = validateMaxRetries(patch.max_retries);
+      if (maxRetriesError) return { error: maxRetriesError, status: 400 };
+      candidate.max_retries = patch.max_retries === undefined ? null : patch.max_retries;
     }
 
     const allowed = [
@@ -1105,6 +1163,10 @@ import {
   adminCredentialPrivilege,
   destructiveForbidden,
   validatePriority,
+  BLOCK_KINDS,
+  BLOCK_KIND_SET,
+  validateBlockKind,
+  validateMaxRetries,
   MAX_TITLE_LEN,
   MAX_DESCRIPTION_LEN,
   MAX_METADATA_BYTES,
@@ -1125,6 +1187,10 @@ export {
   isPrivilegedRole,
   callerIsPrivileged,
   validatePriority,
+  BLOCK_KINDS,
+  BLOCK_KIND_SET,
+  validateBlockKind,
+  validateMaxRetries,
   MAX_TITLE_LEN,
   MAX_DESCRIPTION_LEN,
   MAX_METADATA_BYTES,
@@ -1528,6 +1594,7 @@ async function maybeUnlockDependentsInner(completedRef, nowMs, completedProject)
   for (const t of tasks.slice()) {
     if (t.status !== STATUSES.BLOCKED) continue;
     if (t.project !== doneProject) continue;
+    if (t.block_kind !== 'dependency' && t.block_kind !== undefined && t.block_kind !== null) continue;
     const deps = Array.isArray(t.depends_on) ? t.depends_on : [];
     if (!deps.some((dep) => dependencyKey(dep, t.project) === doneKey)) continue;
       // Only unlock when *every* dep is now DONE (the last-dep-completes case).
@@ -1554,6 +1621,78 @@ export async function maybeUnlockDependents(completedRef, { now, project } = {})
   return withMutationLock(async () => {
     const nowMs = typeof now === 'number' ? now : nowFn();
     return maybeUnlockDependentsInner(completedRef, nowMs, project);
+  });
+}
+
+/**
+ * Privileged unblock (POST /api/tasks/:id/unblock): moves a BLOCKED task to
+ * READY, releases any owner/claim/lease, resets `consecutive_reclaims` to 0,
+ * and KEEPS `block_kind`, `block_recurrences`, and `block_escalated` until the
+ * task reaches DONE.
+ */
+export async function unblockTask(id, { caller = {}, project: projectArg, expected_version: expectedVersion, reason } = {}) {
+  return withMutationLock(async () => {
+    if (!callerIsPrivileged(caller)) {
+      return { error: 'Forbidden: privileged role required to unblock tasks', status: 403 };
+    }
+    const task = getTask(id, projectArg);
+    if (!task) return { error: 'Task not found', status: 404 };
+
+    const conflict = versionConflict(task, expectedVersion);
+    if (conflict) return conflict;
+
+    if (task.status !== STATUSES.BLOCKED) {
+      return {
+        error: `Task ${task.id} is not BLOCKED (status: ${task.status})`,
+        status: 409,
+        reason: 'not_blocked',
+      };
+    }
+
+    const nowMs = nowFn();
+    const candidate = structuredClone(task);
+    candidate.status = STATUSES.READY;
+    candidate.assigned_agent = null;
+    candidate.claim_id = null;
+    candidate.claim_expires_at = null;
+    candidate.claim_lease_ms = null;
+    clearWait(candidate);
+    candidate.consecutive_reclaims = 0;
+    // Deliberately preserve block_kind, block_recurrences, and block_escalated until DONE.
+    candidate.updated = isoFromMs(nowMs);
+    candidate.last_progress_at = candidate.updated;
+    candidate.version = nextVersionFor(task);
+    if (!Array.isArray(candidate.agent_logs)) candidate.agent_logs = [];
+    const actor = caller?.agent_id || caller?.agentId || 'operator';
+    const safeReason = typeof reason === 'string' && reason.trim() !== ''
+      ? escapeHtml(reason.trim().slice(0, MAX_MESSAGE_LEN))
+      : null;
+    candidate.agent_logs.push({
+      timestamp: candidate.updated,
+      message: safeReason
+        ? `Unblocked to READY by ${escapeHtml(actor)}: ${safeReason}`
+        : `Unblocked to READY by ${escapeHtml(actor)}.`,
+      agent_id: escapeHtml(actor),
+      reason: 'unblocked',
+      ...logAttribution(caller),
+    });
+    setLastActor(candidate, caller, actor);
+
+    await persistApplied(
+      getStorage(candidate.project).saveTask(candidate, projectBucket(candidate.project, candidate)),
+      candidate,
+      { kind: 'unblocked', actor, reason: 'unblocked', prevTask: task, ts: nowMs },
+    );
+    updateInMemoryTask(candidate);
+    notify({
+      actor,
+      reason: 'unblocked',
+      semantic: new Map([[
+        compositeKey(candidate.project, candidate.id),
+        { kind: 'unblocked', actor, reason: 'unblocked', prevTask: task, ts: nowMs },
+      ]]),
+    });
+    return { task: candidate, status: 200 };
   });
 }
 
