@@ -54,6 +54,7 @@ export const ORCHESTRATOR_SKILL: OrchestratorSkill = {
     'Documents the optional Telegram reclaim alerts the reaper fires on a reset card.',
     'Protocol synced: Ask-the-Board assistant, 2-stage graceful teardown, and ASCII ByteString headers.',
     'v3.30.0–v3.31.0 additions: reclaim circuit breaker (POST /api/tasks/:id/unblock), PR completion contract, claim run ledger, handoff evidence guard, and lease-free scheduled_until wake.',
+    'v3.32.0–v3.32.2 additions: multi-turn Ask chatbot popover (AskDrawer), deterministic fast-path (askFastPath.js), topic/citation guard + optional KANBAN_ASK_VERIFY_PASS second-pass fact-check (askGuard.js), and frozen eval harness (scripts/eval-ask.mjs).',
   ],
 }
 
@@ -256,6 +257,8 @@ export const CAPABILITIES: Capability[] = [
   { name: 'Readiness probe', code: 'routes/health.js · GET /api/health/ready' },
   { name: 'Anonymous "Report a Bug/Request a feature" -> private Telegram message', code: 'routes/bugReports.js · POST /api/bug-reports, Turnstile-protected' },
   { name: 'Ask-the-Board assistant (OpenRouter & Ollama)', code: 'routes/ask.js, lib/ask.ts · POST /api/ask, GET /api/ask/config' },
+  { name: 'Multi-turn Ask chatbot popover & safe Markdown (v3.32.0–v3.32.2)', code: 'components/AskDrawer.tsx, components/SafeMarkdown.tsx · history[], mode short|deep, Project/Status/Blocked toolbar, Simpler/Go deeper/Example chips' },
+  { name: 'Ask fast-path, topic guard, citations & verify pass (v3.32.0)', code: 'askFastPath.js, askGuard.js · KANBAN_ASK_VERIFY_PASS; scripts/eval-ask.mjs' },
   { name: 'Two-stage graceful teardown', code: 'server.js · drainSseStreams, registerShutdownHandlers' },
   { name: 'HTTP ByteString header sanitization', code: 'api.ts · sanitizeByteStringHeaders' },
   { name: 'Two-way Telegram control bot (v3.30.0)', code: 'routes/telegramWebhook.js, routes/telegramCommands.js, routes/telegramActions.js, routes/telegramAsk.js, telegramDigest.js' },
@@ -883,7 +886,7 @@ node scripts/gen-config-reference.mjs`,
     eli5:
       'A password-locked assistant that answers questions about this board: it indexes the repository and retrieves excerpts, reads card records and their log history in-process, and folds them into a live read-only snapshot — so it can explain the code, trace a single card\'s history, or report milestones, archive and backup state.',
     underTheHood:
-      'GET /api/ask/config reports whether the feature is on; POST /api/ask takes { question } behind an x-ask-pass password header (and the same read-only Q&A is also available via /ask in Telegram through server/routes/telegramAsk.js). server/routes/ask.js is mounted before the auth middleware (like bug reports) but is gated by its own shared password and its own rate limits: a global per-day cap, a per-IP per-hour cap, and a separate wrong-password counter. It supports both OpenRouter and local Ollama (e.g. qwen3.6:latest via Cloudflare/Tailscale tunnels), omitting max_tokens on local reasoning models to prevent truncated thought chains. It never mutates the board: the evidence it sees is assembled in-process from the store — a board snapshot, the full record and log history of any card the question names (gatherTaskDetails), board metadata such as milestones, archive and backup state (gatherBoardFacts), and ranked source excerpts from a cached index of server/, client/src/ and scripts/ — any real module by symbol or topic, not only a curated file list. Credential-shaped strings in card text are redacted to [redacted] before the model sees them (KANBAN_ASK_INCLUDE_LOGS=raw sends card text verbatim). The model never claims, moves or deletes a card, and never receives a board token. By default the snapshot covers EVERY project on the board: the ask password is an owner credential, not a per-project token. KANBAN_ASK_SNAPSHOT_PROJECTS narrows it to a comma-separated allow-list when a deployment shares the password.',
+      'GET /api/ask/config reports whether the feature is on; POST /api/ask takes { question, history?, mode? } behind an x-ask-pass password header (surfaced via the compact floating AskDrawer popover on every view, and via /ask in Telegram through server/routes/telegramAsk.js). server/routes/ask.js is mounted before the auth middleware (like bug reports) but is gated by its own shared password and its own rate limits: a global per-day cap, a per-IP per-hour cap, and a separate wrong-password counter. Requests pass through a rule-first topic guard and citation validator (server/askGuard.js), a deterministic zero-LLM fast-path for status/blocked/health queries (server/askFastPath.js), and an optional second-pass fact-check at temperature 0 (KANBAN_ASK_VERIFY_PASS=1). Responses support multi-turn history (up to 6 prior turns), short/deep modes, validated sources[], safe React Markdown rendering (SafeMarkdown.tsx), and specific error codes (ollama_offline, model_not_found, timeout, empty_answer). Model quality is tracked with the frozen 36-question harness in scripts/eval-ask.mjs. It supports both OpenRouter and local Ollama (e.g. qwen4:35b-a3b via Cloudflare/Tailscale tunnels), omitting max_tokens on local reasoning models to prevent truncated thought chains. It never mutates the board: the evidence it sees is assembled in-process from the store — a board snapshot, the full record and log history of any card the question names (gatherTaskDetails), board metadata such as milestones, archive and backup state (gatherBoardFacts), and ranked source excerpts from a cached index of server/, client/src/ and scripts/ — any real module by symbol or topic, not only a curated file list. Credential-shaped strings in card text are redacted to [redacted] before the model sees them (KANBAN_ASK_INCLUDE_LOGS=raw sends card text verbatim). The model never claims, moves or deletes a card, and never receives a board token. By default the snapshot covers EVERY project on the board: the ask password is an owner credential, not a per-project token. KANBAN_ASK_SNAPSHOT_PROJECTS narrows it to a comma-separated allow-list when a deployment shares the password.',
     snippet: {
       label: 'the ask surface',
       code: `GET  /api/ask/config   -> { "enabled": true, "gated": true, "provider": "ollama", "model": "..." }
@@ -895,7 +898,7 @@ POST /api/ask
     },
     gotcha:
       'The scope limit is a prompt instruction, not a hard fence: the assistant is instructed to stay on topic, but it is the same model answering, so treat an off-topic reply as expected behaviour rather than a security bug.',
-    files: ['client/src/lib/ask.ts', 'server/routes/ask.js'],
+    files: ['client/src/lib/ask.ts', 'client/src/components/AskDrawer.tsx', 'server/routes/ask.js', 'server/askFastPath.js', 'server/askGuard.js', 'scripts/eval-ask.mjs'],
   },
   {
     id: 'faq',
@@ -954,6 +957,7 @@ export const ENV_VARS: EnvVar[] = [
   { name: 'KANBAN_ASK_MAX_PROMPT_TOKENS', purpose: 'System-prompt token budget for a hosted provider (default 24000); a local Ollama gets no budget at all.' },
   { name: 'KANBAN_ASK_MAX_OUTPUT_TOKENS', purpose: 'Max completion tokens for one Ask-the-Board answer (default 1500).' },
   { name: 'KANBAN_ASK_INCLUDE_LOGS', purpose: 'Card text sent to the model: "redacted" (default — credential-shaped values become [redacted]) or "raw".' },
+  { name: 'KANBAN_ASK_VERIFY_PASS', purpose: 'Set truthy to run a second-pass fact-check at temperature 0 against the same source context before returning an Ask answer (default off).' },
   { name: 'KANBAN_DEPLOY_DRIFT_INTERVAL_MS', purpose: 'Deploy-drift check interval (default 7200000 = 2 h, plus one recheck of a pending mismatch just after the grace boundary; <= 0 disables). KANBAN_DEPLOY_DRIFT_GRACE_MS (default 2700000 = 45 min) is how long a version mismatch must hold before it is called drift.' },
   { name: 'KANBAN_MAX_RECLAIMS', purpose: 'Consecutive reclaims before the circuit breaker parks a card in BLOCKED (default 3; 0 disables).' },
   { name: 'KANBAN_TELEGRAM_WEBHOOK_SECRET', purpose: 'Shared secret checked in constant time against X-Telegram-Bot-Api-Secret-Token on POST /api/telegram/webhook.' },
