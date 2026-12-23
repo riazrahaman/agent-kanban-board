@@ -60,6 +60,7 @@ describe('superseded journal lines are cleared on load', { concurrency: 1 }, () 
     const s1 = boot(file);
     assert.deepEqual(ids(await s1.load()), ['A', 'X'], 'boot 1: untagged line replayed');
     await s1.saveTask(T('A', 2), [T('A', 2), T('X', 1)]); // tagged generation 0
+    await tick(); // ensure base write gets a strictly newer filesystem mtime on coarse Linux ext4
     // Purge X with a full base write; crash before the journal is truncated.
     await s1._writeCanonical([T('A', 2)]);
 
