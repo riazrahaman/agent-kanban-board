@@ -53,6 +53,7 @@ export const ORCHESTRATOR_SKILL: OrchestratorSkill = {
     'Every PATCH sends expected_version; illegal moves 409, wrong roles 403.',
     'Documents the optional Telegram reclaim alerts the reaper fires on a reset card.',
     'Protocol synced: Ask-the-Board assistant, 2-stage graceful teardown, and ASCII ByteString headers.',
+    'v3.30.0–v3.31.0 additions: reclaim circuit breaker (POST /api/tasks/:id/unblock), PR completion contract, claim run ledger, handoff evidence guard, and lease-free scheduled_until wake.',
   ],
 }
 
@@ -203,7 +204,7 @@ export const LIFECYCLE_STEPS: LifecycleStep[] = [
   {
     status: 'BLOCKED',
     actor: 'runner',
-    detail: 'parked off the happy path; auto-returned to READY when its dependencies complete',
+    detail: 'parked off the happy path; non-privileged callers cannot exit BLOCKED, auto-unlock only clears dependency/scheduled (or unset) block_kind, and needs_input/capability/transient require privileged unblock',
   },
 ]
 
@@ -257,6 +258,14 @@ export const CAPABILITIES: Capability[] = [
   { name: 'Ask-the-Board assistant (OpenRouter & Ollama)', code: 'routes/ask.js, lib/ask.ts · POST /api/ask, GET /api/ask/config' },
   { name: 'Two-stage graceful teardown', code: 'server.js · drainSseStreams, registerShutdownHandlers' },
   { name: 'HTTP ByteString header sanitization', code: 'api.ts · sanitizeByteStringHeaders' },
+  { name: 'Two-way Telegram control bot (v3.30.0)', code: 'routes/telegramWebhook.js, routes/telegramCommands.js, routes/telegramActions.js, routes/telegramAsk.js, telegramDigest.js' },
+  { name: 'Reclaim circuit breaker & block_kind (v3.30.0)', code: 'store/leases.js · KANBAN_MAX_RECLAIMS, block_escalated; POST /api/tasks/:id/unblock' },
+  { name: 'BLOCKED exit guard & dependency-only auto-unlock (v3.30.0)', code: 'state-machine.js · canRoleTransition; store.js · maybeUnlockDependentsInner' },
+  { name: 'TaskSheet block_kind badge & Unblock button (v3.30.0)', code: 'TaskCard.tsx, TaskSheet.tsx, api.ts · unblockTask' },
+  { name: 'PR completion contract (v3.31.0)', code: 'prCompletionContract.js · verifyPrCompletionContract, completion_contract, published_pr' },
+  { name: 'Additive claim run history ledger (v3.31.0)', code: 'runLedger.js · runs[], runs_by_harness' },
+  { name: 'Handoff evidence & created_cards guard (v3.31.0)', code: 'handoffGuard.js · KANBAN_REQUIRE_HANDOFF_EVIDENCE' },
+  { name: 'Lease-free scheduled wakeup park (v3.31.0)', code: 'scheduledWake.js · scheduled_until' },
   { name: 'Auto / Light / Dark theme', code: 'lib/theme.ts · resolveMode, nextMode' },
   { name: 'Phone layout: document scroll, pinch-zoom block', code: 'index.css · lib/scrollLock.ts, lib/pinchZoomGuard.ts' },
 ]
@@ -290,6 +299,14 @@ export const FAQ: FaqItem[] = [
   {
     q: 'Does it phone home?',
     a: 'No. The board itself is local-first: no accounts, no SaaS, no analytics — run it on localhost or self-host it. Only this hosted demo adds one thing: a single anonymous site-wide visit counter (one count per browser session, no per-visitor data) shown on this page.',
+  },
+  {
+    q: 'How do I unblock a circuit-breaker BLOCKED card remotely?',
+    a: 'Use the inline Unblock button or /unblock command in the two-way Telegram control bot (routes/telegramActions.js), or open the card in TaskSheet and click the token-gated "Unblock → Ready" button (calls POST /api/tasks/:id/unblock with expected_version). Non-privileged agent roles cannot exit BLOCKED, and auto-unlock only clears dependency, scheduled, or unset block_kind.',
+  },
+  {
+    q: 'How do completion_contract, handoff_summary/created_cards, and scheduled_until work?',
+    a: 'completion_contract (default "local-only") gates READY_TO_SHIP → DONE on exact-head GitHub CI checks for a linked published_pr (prCompletionContract.js, outside withMutationLock). Handoff evidence (handoffGuard.js, optional globally via KANBAN_REQUIRE_HANDOFF_EVIDENCE) checks for a handoff_summary/summary/evidence or post-claim log and verifies created_cards IDs exist in the same project. scheduled_until (scheduledWake.js) parks an unowned card in BACKLOG or BLOCKED (block_kind: "scheduled") without holding a lease until the reaper auto-wakes it to READY.',
   },
   {
     q: 'How do I report a bug or request a feature?',
@@ -579,7 +596,7 @@ export const CHAPTERS: Chapter[] = [
     eli5:
       'A card is never "just opened". It walks one fixed path, and each step belongs to a different kind of worker.',
     underTheHood:
-      'server/state-machine.js is the whole rulebook. VALID_TRANSITIONS lists the only legal edges for the eight canonical states plus BLOCKED; canTransition rejects anything else with a 409 and canRoleTransition rejects the wrong role with a 403. Input is normalised first, so the pre-v3 spellings — `todo`, `building`, `in_test` — resolve to BACKLOG, IN_PROGRESS and VALIDATION instead of failing.',
+      'server/state-machine.js is the whole rulebook. VALID_TRANSITIONS lists the only legal edges for the eight canonical states plus BLOCKED; canTransition rejects anything else with a 409 and canRoleTransition rejects the wrong role with a 403 (and denies exiting BLOCKED for non-privileged callers). Cards may carry a typed block_kind (dependency, needs_input, capability, transient, scheduled) so auto-unlock only clears dependency/scheduled (or unset) blocks, or a lease-free scheduled_until timestamp for parking without holding a claim. Input is normalised first, so the pre-v3 spellings — `todo`, `building`, `in_test` — resolve to BACKLOG, IN_PROGRESS and VALIDATION instead of failing.',
     snippet: {
       label: 'VALID_TRANSITIONS',
       code: `BACKLOG       -> READY, BLOCKED
@@ -627,12 +644,13 @@ DONE          -> (terminal)`,
     eli5:
       'A background janitor sweeps dead or stalled claims back into the queue so one crashed agent cannot freeze a card forever.',
     underTheHood:
-      'reapExpiredClaims in server/store.js runs on a timer and marks each active card with a reason: orphan_normalized (active but ownerless past its grace window), progress_stalled (a held card whose last_progress_at is older than KANBAN_PROGRESS_STALL_MS, 1800000 by default) or lease_expired. Each candidate goes through reclaimTaskInner, which clears owner and lease, bumps reclaim_count, raises the version and persists before emitting a reclaimed diff.',
+      'reapExpiredClaims in server/store.js (and server/store/leases.js) runs on a timer and marks each active card with a reason: orphan_normalized (active but ownerless past its grace window), progress_stalled (a held card whose last_progress_at is older than KANBAN_PROGRESS_STALL_MS, 1800000 by default) or lease_expired. Each candidate goes through reclaimTaskInner, which clears owner and lease, bumps reclaim_count, raises the version and persists before emitting a reclaimed diff. Since v3.30.0, a reclaim circuit breaker tracks consecutive_reclaims, block_recurrences, and block_escalated; hitting KANBAN_MAX_RECLAIMS (default 3; 0 disables) parks the card in BLOCKED until a privileged caller invokes POST /api/tasks/:id/unblock. The same sweep also wakes lease-free scheduled_until cards (v3.31.0) once their timestamp passes and dependencies are DONE.',
     snippet: {
       label: 'reaper knobs & reasons',
       code: `KANBAN_PROGRESS_STALL_MS=1800000   # 30 min — 0 disables the stall check
 KANBAN_REAP_INTERVAL_MS=30000      # sweep every 30 s
 KANBAN_ORPHAN_GRACE_MS=300000      # grace for an ownerless active card
+KANBAN_MAX_RECLAIMS=3              # circuit breaker -> BLOCKED (0 disables)
 
 # reclaim reasons
 'orphan_normalized' | 'progress_stalled' | 'lease_expired'`,
@@ -813,7 +831,7 @@ stages <= 1                 -> none    # too little history to judge
     eli5:
       'Every request walks the same corridor: authenticated, rate-limited, routed to one store, written to disk before memory, and only then pushed out to whoever is watching.',
     underTheHood:
-      'server/server.js composes the process in a fixed order — CORS, express.json and the trust-proxy setting, then the pre-auth routes (/api/auth, /api/bug-reports, and /api/ask with its own password gate), then the auth middleware (middleware/auth.js) and the rate limiter (middleware/rateLimit.js), then the routers (tasks.js, agents.js, projects.js, metrics.js, settings.js, milestones.js, audit.js, health.js) and the SSE channel GET /api/events. Every mutation funnels into server/store.js and its siblings — state-machine.js (the eight states plus canRoleTransition), task-fields.js, task-identity.js and storage.js — through withMutationLock, the one serialized write path. A claim is applyClaim; leases and stalls are swept by the reaper. The write is persisted first — JsonStorage via an atomic temp-file-plus-rename, or GitYamlStorage with one YAML card per task and one commit per transition — under the mounted disk KANBAN_DATA_DIR; only then does memory change and the onDiff / onChange / onAudit bus fire. That bus drives SSE to the browser plus the optional notifier.js (Telegram), webhooks.js and auditLog.js (audit.jsonl). Teardown runs that corridor backwards, and the order is load-bearing: registerShutdownHandlers catches SIGTERM, drainSseStreams ends every open /api/events response FIRST, and only then does server.close() run. Closing first would wait for exactly the connections that never end by themselves — a browser tab holds its stream open for as long as it is open — so before v3.5.1 the process never finished shutting down and was killed five seconds later by its host.',
+      'server/server.js composes the process in a fixed order — CORS, express.json and the trust-proxy setting, then the pre-auth routes (/api/auth, /api/bug-reports, /api/ask with its own password gate, and the fail-closed /api/telegram/webhook), then the auth middleware (middleware/auth.js) and the rate limiter (middleware/rateLimit.js), then the routers (tasks.js, agents.js, projects.js, metrics.js, settings.js, milestones.js, audit.js, health.js) and the SSE channel GET /api/events. Every mutation funnels into server/store.js and its siblings — state-machine.js (the eight states plus canRoleTransition), task-fields.js, task-identity.js, runLedger.js (additive claim run history) and storage.js — through withMutationLock, the one serialized write path. External GitHub checks in prCompletionContract.js run outside withMutationLock so slow network I/O never stalls unrelated writes. A claim is applyClaim; leases and stalls are swept by the reaper. The write is persisted first — JsonStorage via an atomic temp-file-plus-rename, or GitYamlStorage with one YAML card per task and one commit per transition — under the mounted disk KANBAN_DATA_DIR; only then does memory change and the onDiff / onChange / onAudit bus fire. That bus drives SSE to the browser plus the optional notifier.js (Telegram), webhooks.js and auditLog.js (audit.jsonl). Teardown runs that corridor backwards, and the order is load-bearing: registerShutdownHandlers catches SIGTERM, drainSseStreams ends every open /api/events response FIRST, and only then does server.close() run. Closing first would wait for exactly the connections that never end by themselves — a browser tab holds its stream open for as long as it is open — so before v3.5.1 the process never finished shutting down and was killed five seconds later by its host.',
     snippet: {
       label: 'server/server.js — mount order, and the teardown that mirrors it',
       code: `cors -> express.json -> trust proxy
@@ -865,7 +883,7 @@ node scripts/gen-config-reference.mjs`,
     eli5:
       'A password-locked assistant that answers questions about this board: it indexes the repository and retrieves excerpts, reads card records and their log history in-process, and folds them into a live read-only snapshot — so it can explain the code, trace a single card\'s history, or report milestones, archive and backup state.',
     underTheHood:
-      'GET /api/ask/config reports whether the feature is on; POST /api/ask takes { question } behind an x-ask-pass password header. server/routes/ask.js is mounted before the auth middleware (like bug reports) but is gated by its own shared password and its own rate limits: a global per-day cap, a per-IP per-hour cap, and a separate wrong-password counter. It supports both OpenRouter and local Ollama (e.g. qwen3.6:latest via Cloudflare/Tailscale tunnels), omitting max_tokens on local reasoning models to prevent truncated thought chains. It never mutates the board: the evidence it sees is assembled in-process from the store — a board snapshot, the full record and log history of any card the question names (gatherTaskDetails), board metadata such as milestones, archive and backup state (gatherBoardFacts), and ranked source excerpts from a cached index of server/, client/src/ and scripts/ — any real module by symbol or topic, not only a curated file list. Credential-shaped strings in card text are redacted to [redacted] before the model sees them (KANBAN_ASK_INCLUDE_LOGS=raw sends card text verbatim). The model never claims, moves or deletes a card, and never receives a board token. By default the snapshot covers EVERY project on the board: the ask password is an owner credential, not a per-project token. KANBAN_ASK_SNAPSHOT_PROJECTS narrows it to a comma-separated allow-list when a deployment shares the password.',
+      'GET /api/ask/config reports whether the feature is on; POST /api/ask takes { question } behind an x-ask-pass password header (and the same read-only Q&A is also available via /ask in Telegram through server/routes/telegramAsk.js). server/routes/ask.js is mounted before the auth middleware (like bug reports) but is gated by its own shared password and its own rate limits: a global per-day cap, a per-IP per-hour cap, and a separate wrong-password counter. It supports both OpenRouter and local Ollama (e.g. qwen3.6:latest via Cloudflare/Tailscale tunnels), omitting max_tokens on local reasoning models to prevent truncated thought chains. It never mutates the board: the evidence it sees is assembled in-process from the store — a board snapshot, the full record and log history of any card the question names (gatherTaskDetails), board metadata such as milestones, archive and backup state (gatherBoardFacts), and ranked source excerpts from a cached index of server/, client/src/ and scripts/ — any real module by symbol or topic, not only a curated file list. Credential-shaped strings in card text are redacted to [redacted] before the model sees them (KANBAN_ASK_INCLUDE_LOGS=raw sends card text verbatim). The model never claims, moves or deletes a card, and never receives a board token. By default the snapshot covers EVERY project on the board: the ask password is an owner credential, not a per-project token. KANBAN_ASK_SNAPSHOT_PROJECTS narrows it to a comma-separated allow-list when a deployment shares the password.',
     snippet: {
       label: 'the ask surface',
       code: `GET  /api/ask/config   -> { "enabled": true, "gated": true, "provider": "ollama", "model": "..." }
@@ -937,6 +955,13 @@ export const ENV_VARS: EnvVar[] = [
   { name: 'KANBAN_ASK_MAX_OUTPUT_TOKENS', purpose: 'Max completion tokens for one Ask-the-Board answer (default 1500).' },
   { name: 'KANBAN_ASK_INCLUDE_LOGS', purpose: 'Card text sent to the model: "redacted" (default — credential-shaped values become [redacted]) or "raw".' },
   { name: 'KANBAN_DEPLOY_DRIFT_INTERVAL_MS', purpose: 'Deploy-drift check interval (default 7200000 = 2 h, plus one recheck of a pending mismatch just after the grace boundary; <= 0 disables). KANBAN_DEPLOY_DRIFT_GRACE_MS (default 2700000 = 45 min) is how long a version mismatch must hold before it is called drift.' },
+  { name: 'KANBAN_MAX_RECLAIMS', purpose: 'Consecutive reclaims before the circuit breaker parks a card in BLOCKED (default 3; 0 disables).' },
+  { name: 'KANBAN_TELEGRAM_WEBHOOK_SECRET', purpose: 'Shared secret checked in constant time against X-Telegram-Bot-Api-Secret-Token on POST /api/telegram/webhook.' },
+  { name: 'KANBAN_TELEGRAM_ALLOWED_USER_IDS', purpose: 'Comma-separated numeric Telegram user IDs allowed to invoke POST /api/telegram/webhook.' },
+  { name: 'KANBAN_TELEGRAM_API_URL', purpose: 'Optional Telegram Bot API base URL for webhook replies (for local stubs; ignored in production).' },
+  { name: 'KANBAN_TELEGRAM_DIGEST_INTERVAL_MS', purpose: 'Optional periodic Telegram daily digest interval in ms (default 0 = disabled).' },
+  { name: 'KANBAN_GITHUB_TOKEN', purpose: 'Optional GitHub token for verifying PR completion contracts on private repositories.' },
+  { name: 'KANBAN_REQUIRE_HANDOFF_EVIDENCE', purpose: 'Require a non-empty handoff summary or post-claim log on IN_PROGRESS → IN_REVIEW and READY_TO_SHIP → DONE (default off).' },
 ]
 
 // ---------------------------------------------------------------------------
