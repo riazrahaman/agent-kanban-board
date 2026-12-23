@@ -635,7 +635,7 @@ Plus the auth/storage/deploy keys the board needs in production, e.g.
 
 ## 13. Current state & next steps
 
-**Current release: `3.32.0`** (2026-12-23), merged to `main`, tagged `v3.32.0` after green CI. Railway redeploys
+**Current release: `3.32.1`** (2026-12-23), merged to `main`, tagged `v3.32.1` after green CI. Railway redeploys
 from `main` once CI passes, so `/api/health` is the check for what the board is
 actually running — and since v3.9.5 its `deploy_drift` block answers that
 question without a human comparing two version strings (a Railway service with
@@ -705,6 +705,7 @@ previous build).
 | `3.31.0` | Hermes adoptions: PR completion contract (`completion_contract`/`published_pr`, `KANBAN_GITHUB_TOKEN`, exact-head CI gate outside `withMutationLock`), additive `runs[]` claim ledger (`.runs.jsonl` spill, `runs_by_harness` metrics), optional handoff evidence & `created_cards` guard (`KANBAN_REQUIRE_HANDOFF_EVIDENCE`), and lease-free `scheduled_until` auto-wake. |
 | `3.31.1` | About / Field Guide updated for all v3.30.0 and v3.31.0 features. |
 | `3.32.0` | Ask-the-Board chatbot upgrade: multi-turn `history[]` + `mode` (`short`/`deep`), deterministic zero-LLM fast-path (`server/askFastPath.js`), rule-first topic guard + optional `KANBAN_ASK_VERIFY_PASS` second pass + citation validation (`server/askGuard.js`), `AskDrawer` UI + `SafeMarkdown`, and evaluation harness (`scripts/eval-ask.mjs`). |
+| `3.32.1` | Telegram `/ask` answers are converted from Markdown to Telegram HTML (`server/telegramMarkdown.js`) instead of showing raw `**`, backticks and pipe tables. |
 
 ### The one worth reading twice
 
@@ -756,7 +757,7 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
   `server/data`.
 - **`aboutContent.ts` trust counts must be bumped whenever a test is added.**
   `client/src/lib/about.test.mjs` counts the real suite sizes from the files and
-  fails if `TRUST_METRICS` drifts. As of v3.32.0 it declares `1683` server / `495`
+  fails if `TRUST_METRICS` drifts. As of v3.32.1 it declares `1700` server / `495`
   client (declarations in the files, so lower than the server runner's total), and the About hero and numbers strip read those values from the
   constant rather than repeating them in JSX.
 - **The reaper returns cards to `READY`, but some comments/changelog wording still
@@ -795,4 +796,4 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 
 ---
 
-*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-23 for v3.32.0.*
+*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-23 for v3.32.1.*

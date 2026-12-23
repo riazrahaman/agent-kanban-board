@@ -15,7 +15,9 @@
  *   - Every outbound HTTP header value is validated as pure ASCII before fetch.
  *   - API keys, auth headers, bot tokens, webhook secrets, and raw upstream
  *     error bodies are NEVER logged or returned to Telegram.
- *   - Replies are HTML-escaped and truncated to <= 4096 characters.
+ *   - Replies are converted from the model's Markdown to Telegram-HTML
+ *     (`server/telegramMarkdown.js`, which HTML-escapes all input first) and
+ *     truncated to <= 4096 characters.
  */
 import * as defaultStore from '../store.js';
 import {
@@ -25,6 +27,7 @@ import {
   gatherSnapshot,
   gatherTaskDetails,
 } from '../askKnowledge.js';
+import { markdownToTelegramHtml } from '../telegramMarkdown.js';
 import { TELEGRAM_TEXT_LIMIT } from '../telegramSend.js';
 import {
   hintForUpstreamStatus,
@@ -345,7 +348,7 @@ export async function handleAskCommand(ctx = {}) {
 
   const redactedAnswer = redactConfiguredSecrets(rawAnswer.trim(), env, ctx.config);
   const formatted = truncateTelegramText(
-    `<b>Answer</b>\n${escapeHtml(redactedAnswer)}`,
+    `<b>Answer</b>\n${markdownToTelegramHtml(redactedAnswer)}`,
     TELEGRAM_TEXT_LIMIT,
   );
   await send(formatted);
