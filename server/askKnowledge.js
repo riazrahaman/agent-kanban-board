@@ -105,12 +105,13 @@ CLAIMS & LEASES
   moves stall_deadline_at; only progress (claim, log, PATCH, assignment) does.
 - stall_warning: at 80% of a covered card's stall window without progress, the reaper sweep
   emits ONE stall_warning event per card per window (SSE task.stall_warning, Telegram
-  notifier, webhooks, audit). It is NOT a write and NOT progress (no version/updated/
-  last_progress_at change), is not repeated by later sweeps, and is re-armed only by
+  notifier, webhooks, audit). It is NOT a card mutation and NOT a write (does not bump
+  version, updated, or last_progress_at), is not repeated by later sweeps, and is re-armed only by
   progress. A card already past its deadline is reclaimed (progress_stalled), not warned.
 - lease_warning: the lease twin. At 80% of a held card's lease window (claim_lease_ms, else
   KANBAN_CLAIM_TTL_MS) without a renewal, the sweep emits ONE lease_warning per card per lease
-  window on the same channels (SSE task.lease_warning, Telegram, webhooks, audit). Not a write;
+  window on the same channels (SSE task.lease_warning, Telegram, webhooks, audit). Not a card
+  mutation and NOT a write;
   re-armed only when the lease is renewed (heartbeat, claim, holder write). A log by another
   agent id is progress but does not renew the holder's lease. scripts/agent-watch.mjs follows
   the SSE stream and exits on stall_warning/lease_warning/reclaimed for one holder's cards;
@@ -184,7 +185,47 @@ KEY ENDPOINTS
 - POST /api/tasks/:id/logs, POST /api/tasks/:id/comments, GET/POST /api/tasks/:id/issues
 - GET /api/projects, GET /api/metrics, GET /api/health (+ /healthz, /ready)
 - GET /api/milestones, GET /api/settings (PUT privileged), GET /api/audit
-- Task paths take ?project=<id>; the project must be authorised by the calling token.`;
+- Task paths take ?project=<id>; the project must be authorised by the calling token.
+
+BLOCKED EXIT GUARD, CIRCUIT BREAKER & REMOTE UNBLOCK (v3.30.0)
+- Non-privileged roles cannot transition a card OUT of BLOCKED; only privileged callers
+  (runner, system, human, admin) can exit BLOCKED. Dependency auto-unlock only unlocks
+  block_kind 'dependency' (or unset/null), never needs_input, capability, transient, or scheduled.
+- Reclaim circuit breaker (server/store/leases.js): KANBAN_MAX_RECLAIMS (default 3; 0 disables)
+  and optional per-card max_retries. Repeated consecutive reclaims increment consecutive_reclaims;
+  at the limit the reaper parks the card in BLOCKED with block_kind ('needs_input' on
+  progress_stalled, 'transient' otherwise), increments block_recurrences, sets
+  block_escalated = block_recurrences >= 2, and emits circuit_breaker_tripped.
+- Privileged POST /api/tasks/:id/unblock (and privileged PATCH BLOCKED -> READY) resets
+  consecutive_reclaims to 0 while keeping block_kind/block_recurrences/block_escalated until DONE.
+- Two-way Telegram control bot (POST /api/telegram/webhook): fail-closed (requires
+  KANBAN_TELEGRAM_BOT_TOKEN, KANBAN_TELEGRAM_CHAT_ID, KANBAN_TELEGRAM_WEBHOOK_SECRET, and
+  KANBAN_TELEGRAM_ALLOWED_USER_IDS), constant-time secret header check, dual chat.id + from.id
+  allow-list. Lets the owner query (/status, /blocked, /stalled, /card, /logs, /metrics, /health,
+  /ask) and unstick/triage cards from their phone via inline Unblock -> Ready / Last 5 Logs buttons
+  or safe commands (/unblock, /block, /comment, /assign, /priority, /backup), plus reply-to-alert
+  comments. Destructive commands (/delete, /purge, /hard-delete, /rm) are always refused.
+
+HERMES ADOPTIONS (v3.31.0)
+- PR completion contract (server/prCompletionContract.js): optional completion_contract
+  ('local-only' default | 'OWNER/REPO' | exact GitHub PR URL) and published_pr fields. On
+  READY_TO_SHIP -> DONE when contract != 'local-only', the server verifies required GitHub
+  checks at the exact head SHA outside withMutationLock, follows pagination, re-reads the PR
+  head SHA afterwards to reject stale_head races, fails closed on pending/failing/auth/infra,
+  and stores a compact metadata.pr_contract_receipt. Optional KANBAN_GITHUB_TOKEN for private repos.
+- Claim run history ledger (server/runLedger.js): purely additive bounded inline runs[] array
+  (with JSONL spill sidecar past cap) recording one compact row per closed claim_id
+  (handed_off | reclaimed | released | done) and additive runs_by_harness summary metrics.
+  Free-text error strings are omitted by server/masterUnlock.js summary redaction.
+- Handoff evidence & created_cards guard (server/handoffGuard.js): behind literal
+  KANBAN_REQUIRE_HANDOFF_EVIDENCE (default off; or per-transition require_handoff_evidence: true),
+  IN_PROGRESS -> IN_REVIEW and READY_TO_SHIP -> DONE require a non-empty handoff_summary/evidence
+  or post-claim log entry. Optional created_cards[] validates every declared ID exists in the same
+  project and rejects missing/cross-project IDs with 409 phantom_created_cards.
+- Scheduled wakeup park (server/scheduledWake.js): optional future ISO-8601 timestamp
+  scheduled_until (invalid/past -> 400; null clears) parks an unowned card without holding a lease.
+  Prefer BACKLOG; if placed in BLOCKED it must carry block_kind 'scheduled'. When due, the reaper
+  clears scheduled_until and moves the card to READY once all depends_on are DONE.`;
 
 /**
  * Curated source hints. Ranking itself is dynamic (see the source index below);

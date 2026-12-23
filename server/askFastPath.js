@@ -95,11 +95,11 @@ const STATUS_ALIASES = {
   blocked: 'BLOCKED',
 };
 
-const BLOCKED_LIST_RE = /^(?:what(?: is|'s|s)?(?: currently)? blocked|what (?:cards|tasks) are(?: currently)? blocked|list(?: all| the)? blocked(?: cards| tasks)?|show(?: all| the)? blocked(?: cards| tasks)?|blocked(?: cards| tasks| list)?|(?:are )?(?:there )?any blocked(?: cards| tasks)?|(?:are )?any (?:cards|tasks) blocked)$/;
+const BLOCKED_LIST_RE = /^(?:(?:what|which)(?: is)?(?: currently)? blocked|(?:what|which) (?:cards|tasks) are(?: currently)? blocked|list(?: all| the)? blocked(?: cards| tasks)?|show(?: all| the)? blocked(?: cards| tasks)?|blocked(?: cards| tasks| list)?|(?:are )?(?:there )?any blocked(?: cards| tasks)?|(?:are )?any (?:cards|tasks) blocked)$/;
 
-const HEALTH_RE = /^(?:board health|health|health check|health status|is the board healthy|what(?: is|'s|s)? the running version|what version is(?: currently)? (?:running|live)|running version|board version|current version|version|deploy drift|is there deploy drift|drift status|check deploy drift|reaper status|is the reaper running)$/;
+const HEALTH_RE = /^(?:board health|health|health check|health status|is the board healthy|what is the(?: current)? board health(?: and (?:running |current )?version)?|what is the(?: current| running)? version(?: and (?:board )?health)?|what version is(?: currently)? (?:running|live)|running version|board version|current version|version|deploy drift|is there deploy drift|drift status|check deploy drift|reaper status|is the reaper running)$/;
 
-const BOARD_STATUS_RE = /^(?:status|board status|current status|what(?: is|'s|s)? the(?: current)?(?: board)? status|show(?: the)?(?: current)?(?: board)? status|column counts|card counts|task counts|how many (?:total )?(?:cards|tasks)(?: are there| are on the board| total)?)$/;
+const BOARD_STATUS_RE = /^(?:status|board status|current status|what is the(?: current)?(?: board)? status|show(?: the)?(?: current)?(?: board)? status|column counts|card counts|task counts|how many (?:total |active )?(?:cards|tasks)(?: are there| are on the board| are in each (?:status column|status|column)| total)?|(?:give me a )?(?:quick )?count of (?:all |active |live )?(?:cards|tasks)(?: on the board)?)$/;
 
 const COLUMN_COUNT_RE = /^how many (?:cards|tasks)(?: are| are currently| are in)? (backlog|ready to ship|ready_to_ship|ready|planning|in progress|in_progress|in review|in_review|validation|done|blocked)(?: cards| tasks)?$/;
 
@@ -128,6 +128,8 @@ function normalizeQuestion(question) {
     .replace(/what['’]s\b/g, 'what is')
     .replace(/[?!.,;:()]+/g, ' ')
     .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\s+(?:right now|currently|at the moment|today)$/, '')
     .trim();
 }
 
