@@ -99,7 +99,7 @@ const BLOCKED_LIST_RE = /^(?:(?:what|which)(?: is)?(?: currently)? blocked|(?:wh
 
 const HEALTH_RE = /^(?:board health|health|health check|health status|is the board healthy|what is the(?: current)? board health(?: and (?:running |current )?version)?|what is the(?: current| running)? version(?: and (?:board )?health)?|what version is(?: currently)? (?:running|live)|running version|board version|current version|version|deploy drift|is there deploy drift|drift status|check deploy drift|reaper status|is the reaper running)$/;
 
-const BOARD_STATUS_RE = /^(?:status|board status|current status|what is the(?: current)?(?: board)? status|show(?: the)?(?: current)?(?: board)? status|column counts|card counts|task counts|how many (?:total |active )?(?:cards|tasks)(?: are there| are on the board| are in each (?:status column|status|column)| total)?|(?:give me a )?(?:quick )?count of (?:all |active |live )?(?:cards|tasks)(?: on the board)?)$/;
+const BOARD_STATUS_RE = /^(?:status|board status|current status|what is the(?: current)?(?: board)? status(?: of the board)?|show(?: the)?(?: current)?(?: board)? status|column counts|card counts|task counts|how many (?:total |active )?(?:cards|tasks)(?: are there| are on the board| are in each (?:status column|status|column)| total)?|(?:give me a )?(?:quick )?count of (?:all |active |live )?(?:cards|tasks)(?: on the board)?)$/;
 
 const COLUMN_COUNT_RE = /^how many (?:cards|tasks)(?: are| are currently| are in)? (backlog|ready to ship|ready_to_ship|ready|planning|in progress|in_progress|in review|in_review|validation|done|blocked)(?: cards| tasks)?$/;
 
@@ -114,6 +114,39 @@ const STATUS_DISPLAY_ORDER = [
   'DONE',
   'BLOCKED',
 ];
+
+/**
+ * Trailing "of|in|for project <name>" scope, as the AskDrawer quick-action
+ * buttons phrase it ("What is the status of project X?", "Which cards are
+ * blocked in project X?"). Peeled off BEFORE the exclusion check so the
+ * project name itself can never trip (or dodge) an exclusion word.
+ */
+const PROJECT_SUFFIX_RE = /\s+(?:of|in|for)\s+(?:the\s+)?project\s+(\S+?)[?!.]*$/i;
+
+function splitProjectScope(question) {
+  if (typeof question !== 'string') return { text: question, project: null };
+  const trimmed = question.trim();
+  const m = trimmed.match(PROJECT_SUFFIX_RE);
+  if (!m) return { text: trimmed, project: null };
+  return { text: trimmed.slice(0, m.index), project: m[1] };
+}
+
+/**
+ * Resolve a named project against the projects that actually have cards inside
+ * the allow-list scope (case-insensitive). Unknown or out-of-scope names
+ * return null so the question falls through to the LLM instead of being
+ * answered with a confident "0 cards".
+ */
+function resolveProject(store, projects, name) {
+  const tasks = scopeTasks(store, projects);
+  if (tasks === null) return null;
+  const wanted = name.toLowerCase();
+  for (const t of tasks) {
+    const project = (t && t.project) || 'default';
+    if (project.toLowerCase() === wanted) return project;
+  }
+  return null;
+}
 
 function normalizeQuestion(question) {
   if (typeof question !== 'string') return null;
@@ -267,8 +300,20 @@ function answerBoardStatus(store, projects, targetStatus = null) {
  * @returns {{ answer: string, sources: string[], fast_path: true, kind: 'status'|'blocked'|'health' } | null}
  */
 export function tryAskFastPath(question, { store = storeModule, projects = null, now: _now = Date.now } = {}) {
-  const normalized = normalizeQuestion(question);
+  if (typeof question !== 'string' || question.trim().length > MAX_FAST_PATH_CHARS) return null;
+  const { text, project } = splitProjectScope(question);
+  const normalized = normalizeQuestion(text);
   if (!normalized) return null;
+
+  if (project) {
+    // A project-scoped question only has a deterministic answer for the two
+    // per-project facts: its status counts and its blocked list.
+    const resolved = resolveProject(store, projects, project);
+    if (!resolved) return null;
+    if (BLOCKED_LIST_RE.test(normalized)) return answerBlockedList(store, [resolved]);
+    if (BOARD_STATUS_RE.test(normalized)) return answerBoardStatus(store, [resolved], null);
+    return null;
+  }
 
   if (BLOCKED_LIST_RE.test(normalized)) {
     return answerBlockedList(store, projects);

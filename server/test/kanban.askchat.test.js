@@ -6,6 +6,7 @@
  *  - specific safe error codes (with backwards-compatible `error` field)
  *  - metadata-only structured request logging (never logs question/answer/secrets)
  */
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../server.js';
@@ -307,6 +308,60 @@ describe('askchat: deterministic fast-path', () => {
     assert.ok(!hit.answer.includes('c3:'));
   });
 
+  it('answers the exact AskDrawer quick-action button wording directly', () => {
+    const store = fakeStore(SAMPLE_TASKS);
+
+    // Status button, "All projects".
+    const all = tryAskFastPath('What is the status of the board?', { store });
+    assert.ok(all, 'Status button (all projects) should hit the fast-path');
+    assert.equal(all.kind, 'status');
+    assert.match(all.answer, /4 total cards/);
+
+    // Status button with a project selected.
+    for (const q of ['What is the status of project kanbann?', 'what is the status for project KANBANN']) {
+      const hit = tryAskFastPath(q, { store });
+      assert.ok(hit, `expected fast-path hit for "${q}"`);
+      assert.equal(hit.kind, 'status');
+      assert.match(hit.answer, /Board status \(scope: kanbann\)/);
+      assert.match(hit.answer, /3 total cards/);
+      assert.match(hit.answer, /BLOCKED=1/);
+    }
+
+    // Blocked button, "All projects" and with a project selected.
+    const blockedAll = tryAskFastPath('Which cards are blocked?', { store });
+    assert.ok(blockedAll);
+    assert.match(blockedAll.answer, /Blocked cards: 2/);
+
+    const blocked = tryAskFastPath('Which cards are blocked in project kanbann?', { store });
+    assert.ok(blocked, 'Blocked button (project selected) should hit the fast-path');
+    assert.equal(blocked.kind, 'blocked');
+    assert.match(blocked.answer, /Blocked cards \(scope: kanbann\): 1/);
+    assert.match(blocked.answer, /c3: Waiting on API/);
+    assert.ok(!blocked.answer.includes('c4:'));
+  });
+
+  it('never widens the allow-list for a project named in the question', () => {
+    const store = fakeStore(SAMPLE_TASKS);
+    assert.equal(
+      tryAskFastPath('What is the status of project kanbann?', { store, projects: ['alpha'] }),
+      null,
+    );
+    const hit = tryAskFastPath('Which cards are blocked in project alpha?', { store, projects: ['alpha'] });
+    assert.ok(hit);
+    assert.match(hit.answer, /Blocked cards \(scope: alpha\): 1/);
+  });
+
+  it('keeps the AskDrawer quick-action wording in lockstep with the fast-path', () => {
+    const src = readFileSync(new URL('../../client/src/components/AskDrawer.tsx', import.meta.url), 'utf8');
+    const store = fakeStore(SAMPLE_TASKS);
+    const literals = [...src.matchAll(/['`]((?:What is the status|Which cards are blocked)[^'`]*)['`]/g)].map((m) => m[1]);
+    assert.equal(literals.length, 4, 'expected the four quick-action questions in AskDrawer.tsx');
+    for (const literal of literals) {
+      const q = literal.replace('${activeProject}', 'kanbann');
+      assert.ok(tryAskFastPath(q, { store }), `button question "${q}" must hit the fast-path`);
+    }
+  });
+
   it('skips nuanced, why, explain, compare, and follow-up questions', () => {
     const store = fakeStore(SAMPLE_TASKS);
     const shouldFallThrough = [
@@ -316,7 +371,9 @@ describe('askchat: deterministic fast-path', () => {
       'what is blocked? also explain why',
       'what happened on c3?',
       'tell me more about the status',
-      'what is the status for project kanbann?',
+      'what is the status of project nosuchproject?',
+      'how many cards are blocked in project kanbann?',
+      'why is the status of project kanbann?',
       'how does the reaper reclaim expired leases?',
     ];
     for (const q of shouldFallThrough) {

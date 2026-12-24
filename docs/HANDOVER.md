@@ -635,7 +635,7 @@ Plus the auth/storage/deploy keys the board needs in production, e.g.
 
 ## 13. Current state & next steps
 
-**Current release: `3.32.5`** (2026-12-23), merged to `main`, tagged `v3.32.1` after green CI. Railway redeploys
+**Current release: `3.32.6`** (2026-12-23), merged to `main`, tagged `v3.32.1` after green CI. Railway redeploys
 from `main` once CI passes, so `/api/health` is the check for what the board is
 actually running — and since v3.9.5 its `deploy_drift` block answers that
 question without a human comparing two version strings (a Railway service with
@@ -757,7 +757,7 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
   `server/data`.
 - **`aboutContent.ts` trust counts must be bumped whenever a test is added.**
   `client/src/lib/about.test.mjs` counts the real suite sizes from the files and
-  fails if `TRUST_METRICS` drifts. As of v3.32.1 it declares `1700` server / `495`
+  fails if `TRUST_METRICS` drifts. As of v3.32.6 it declares `1703` server / `495`
   client (declarations in the files, so lower than the server runner's total), and the About hero and numbers strip read those values from the
   constant rather than repeating them in JSX.
 - **The reaper returns cards to `READY`, but some comments/changelog wording still
@@ -796,4 +796,4 @@ by default**; set `KANBAN_ROLE_CROSSING_AUDIT` to enable it).
 
 ---
 
-*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-23 for v3.32.5.*
+*Handover by _[maintainer]_ · 2026-10-17. Refreshed 2026-12-23 for v3.32.6.*
