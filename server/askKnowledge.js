@@ -267,6 +267,7 @@ export const FILE_MAP = [
   { path: 'client/src/lib/useClaimCoordinator.ts', note: 'The single writer that claims and heartbeats from the UI.' },
   { path: 'client/src/components/About.tsx', note: 'The About / walkthrough page (this feature is surfaced here).' },
   { path: 'CHANGELOG.md', head: true, note: 'The release history — every shipped change, NEWEST FIRST. "What changed recently" questions live here.' },
+  { path: 'docs/CONFIGURATION.md', note: 'Generated reference for every KANBAN_* / TURNSTILE_* env var, type, and default value.' },
   { path: 'docs/HANDOVER.md', note: 'The current state of the project: release table, recent arc, gotchas.' },
   { path: 'docs/SYSTEM_DESIGN_AND_ARCHITECTURE.md', note: 'The full architecture record (ADR list, request pipeline, isolation model).' },
 ];
@@ -433,13 +434,14 @@ function scoreSourceEntry(entry, tokens, foldedTokens) {
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     const folded = foldedTokens[i];
+    const stemmed = stemWord(folded);
     if (segments.includes(token)) {
       score += 8;
       strong = true;
     } else if (token.length >= 4 && pathLower.includes(token)) {
       score += 3;
     }
-    if (noteLower.includes(token)) {
+    if (noteLower.includes(token) || (stemmed !== folded && noteLower.includes(stemmed))) {
       // A curated note is hand-written evidence, so it outweighs incidental
       // body matches: for "the reaper", server/store.js must beat the About
       // page's prose, which mentions the word more often.
@@ -458,7 +460,10 @@ function scoreSourceEntry(entry, tokens, foldedTokens) {
       score += 6;
       strong = true;
     }
-    const hits = countOccurrences(entry.lower, folded, 6);
+    let hits = countOccurrences(entry.lower, folded, 6);
+    if (hits === 0 && stemmed !== folded && stemmed.length >= 4) {
+      hits = countOccurrences(entry.lower, stemmed, 6);
+    }
     if (hits >= 2) {
       score += Math.min(hits, 5) * 2;
       contentHits += 1;
@@ -537,6 +542,49 @@ function foldSpelling(text) {
 }
 
 /**
+ * Light word stemmer (adapted from cce/lib/rag.mjs): strips a trailing plural
+ * `s` (when length > 3 and not `ss`) and cuts plain alphabetic words longer
+ * than 6 chars to a 6-char stem so inflections like archiving/archived/archive
+ * or configuration/configure/configured meet. Identifiers with `_`, `.`, `-`,
+ * or digits are returned unchanged so symbol/env-var matching stays exact.
+ */
+export function stemWord(word) {
+  const w = String(word || '').toLowerCase();
+  if (!/^[a-z]+$/.test(w)) return w;
+  let out = w;
+  if (out.length > 3 && out.endsWith('s') && !out.endsWith('ss')) out = out.slice(0, -1);
+  return out.length > 6 ? out.slice(0, 6) : out;
+}
+
+/**
+ * Extracts repo file paths mentioned or cited (`[file:...]`) in the most
+ * recent assistant message of `history`, so follow-up questions keep the exact
+ * file the assistant just referenced in scope.
+ */
+export function extractCitedPaths(history = []) {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  let lastAssistant = '';
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const m = history[i];
+    if (m && m.role === 'assistant' && typeof m.content === 'string' && m.content.trim()) {
+      lastAssistant = m.content;
+      break;
+    }
+  }
+  if (!lastAssistant) return [];
+  const seen = new Set();
+  const out = [];
+  const re = /(?:server|client\/src|scripts|docs)\/[A-Za-z0-9_./-]+\.(?:js|mjs|ts|tsx|md)/g;
+  for (const m of lastAssistant.matchAll(re)) {
+    const p = m[0];
+    if (seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+  }
+  return out;
+}
+
+/**
  * Ranks source files against a question. Every file under the indexed roots is
  * a candidate now (v3.12.0), so a precise symbol in an unmapped module —
  * `evaluateDrift` in server/deployDrift.js — finds its file. Curated FILE_MAP
@@ -587,12 +635,55 @@ export function rankSourceFiles(question, { maxFiles = 3 } = {}) {
 }
 
 /**
- * Returns the most relevant slice of a file for a question: a sliding window of
- * `windowLines` lines with the highest density of question keywords, capped at
- * `maxChars`. Falls back to the head of the file when there are no keyword hits.
+ * Extracts the most recent non-empty user question from multi-turn `history`.
+ */
+export function lastUserQuestion(history = []) {
+  if (!Array.isArray(history) || history.length === 0) return '';
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const m = history[i];
+    if (m && m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
+      return m.content.trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Combines source-file rankings for the current question with the previous
+ * user turn when the follow-up itself has weaker keyword signal (e.g.
+ * "what is the default value in the code?"), without letting a weaker turn
+ * dilute the ranking of the specific file from the prior turn.
+ */
+export function rankSourceFilesWithHistory(question, history = [], { maxFiles = 3 } = {}) {
+  const current = rankSourceFiles(question, { maxFiles });
+  const prevQuestion = lastUserQuestion(history);
+  const citedPaths = extractCitedPaths(history).map((p) => ({ path: p, note: '', head: false, score: 0 }));
+  const prior = prevQuestion ? rankSourceFiles(prevQuestion, { maxFiles }) : [];
+  if (prior.length === 0 && citedPaths.length === 0) return current;
+  const shouldCarryPrior =
+    current.length === 0 ||
+    (prior.length > 0 && prior[0].score > current[0].score);
+  if (!shouldCarryPrior) return current;
+  const seen = new Set();
+  const merged = [];
+  for (const f of [...prior.slice(0, 1), ...citedPaths.slice(0, 1), ...current, ...prior.slice(1)]) {
+    if (seen.has(f.path)) continue;
+    seen.add(f.path);
+    merged.push(f);
+    if (merged.length >= maxFiles) break;
+  }
+  return merged;
+}
+
+/**
+ * Returns the most relevant slice of a file for a question: the full file
+ * when it fits within `maxChars`, otherwise a sliding window of `windowLines`
+ * lines with the highest density of question keywords, capped at `maxChars`.
+ * Falls back to the head of the file when there are no keyword hits.
  */
 export function excerptWindow(text, question, { maxChars = 12000, windowLines = 120 } = {}) {
   if (typeof text !== 'string' || text.length === 0) return '';
+  if (text.length <= maxChars) return text;
   const tokens = questionTokens(question);
   const lines = text.split('\n');
   if (tokens.length === 0 || lines.length <= windowLines) return text.slice(0, maxChars);
@@ -629,8 +720,8 @@ export function excerptWindow(text, question, { maxChars = 12000, windowLines = 
  * imports and would not answer implementation questions. `excerptWindow` instead
  * centres the excerpt on where the question's keywords actually occur.
  */
-export function gatherSourceContext(question, { maxFiles = 3, maxCharsPerFile = 12000, maxTotalChars = 20000 } = {}) {
-  const picked = rankSourceFiles(question, { maxFiles });
+export function gatherSourceContext(question, { maxFiles = 3, maxCharsPerFile = 12000, maxTotalChars = 20000, history = [] } = {}) {
+  const picked = rankSourceFilesWithHistory(question, history, { maxFiles });
   const parts = [];
   let total = 0;
   for (const f of picked) {

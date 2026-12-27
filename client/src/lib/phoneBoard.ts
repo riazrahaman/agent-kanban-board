@@ -34,3 +34,16 @@ export function columnAlignTarget(columnTop: number, stickyOffset: number, scrol
   if (columnTop >= stickyOffset - 1) return null
   return Math.max(0, Math.round(scrollY + columnTop - stickyOffset))
 }
+
+/**
+ * Whether the phone sticky column indicator should be visible.
+ * `columnHeaderBottom` is the viewport-relative bottom edge of the active
+ * column's own header (or `null` when unmeasurable); `stickyTop` is the
+ * bottom edge of the sticky chrome above the board (the sticky page header,
+ * or 0 while the header is not sticky). Keep the indicator hidden while the
+ * real column header is visible to avoid duplicating the label and count.
+ */
+export function shouldShowColumnIndicator(columnHeaderBottom: number | null, stickyTop: number): boolean {
+  if (columnHeaderBottom === null) return false
+  return columnHeaderBottom <= stickyTop + 1
+}

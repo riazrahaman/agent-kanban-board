@@ -82,7 +82,10 @@ function Column({ status, title, stepNumber, tasks, onOpen, showProject = false,
         isDone ? 'opacity-70' : '',
       ].join(' ')}
     >
-      <div className="flex items-center justify-between border-b border-line px-3 py-2 bg-surface">
+      <div
+        data-column-header=""
+        className="flex items-center justify-between border-b border-line px-3 py-2 bg-surface"
+      >
         <div className="flex items-center gap-1.5 min-w-0">
           {stepNumber && (
             <span
