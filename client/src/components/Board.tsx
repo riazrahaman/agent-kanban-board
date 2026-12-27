@@ -5,7 +5,7 @@ import Column from './Column'
 import { resolveColumnAccent, type ColumnColors } from '../lib/columnColors'
 import { PHONE_LAYOUT_QUERY } from '../lib/scrollLock'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '../lib/useMediaQuery'
-import { PHONE_CARD_LIMIT, columnAlignTarget, snappedColumnIndex } from '../lib/phoneBoard'
+import { PHONE_CARD_LIMIT, columnAlignTarget, shouldShowColumnIndicator, snappedColumnIndex } from '../lib/phoneBoard'
 
 type Props = {
   tasks: Task[]
@@ -29,6 +29,8 @@ export default function Board({ tasks, onOpen, showProject = false, columnColors
   // v3.2.4 phone layout (document scroll; see index.css and lib/phoneBoard.ts).
   const isPhone = useMediaQuery(PHONE_LAYOUT_QUERY)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [showIndicator, setShowIndicator] = useState(false)
+  const [indicatorHeight, setIndicatorHeight] = useState(0)
   const indicatorRef = useRef<HTMLDivElement>(null)
 
   const updateEdges = useCallback(() => {
@@ -88,8 +90,20 @@ export default function Board({ tasks, onOpen, showProject = false, columnColors
       return a ? a.offsetWidth + 16 : COLUMN_STEP
     }
     const current = () => snappedColumnIndex(el.scrollLeft, pitch(), el.children.length)
+    const headerTop = () => {
+      const header = document.querySelector<HTMLElement>('.app-header')
+      return header && getComputedStyle(header).position === 'sticky' ? header.offsetHeight : 0
+    }
+    const updateIndicator = (idx = current()) => {
+      const col = el.children[idx] as HTMLElement | undefined
+      const colHeader = col?.querySelector<HTMLElement>('[data-column-header]')
+      const rectBottom = colHeader ? colHeader.getBoundingClientRect().bottom : null
+      setShowIndicator(shouldShowColumnIndicator(rectBottom, headerTop()))
+    }
     alignedIndex = current()
     setActiveIndex(alignedIndex)
+    setIndicatorHeight(indicatorRef.current?.offsetHeight ?? 0)
+    updateIndicator(alignedIndex)
     const settle = () => {
       const idx = current()
       if (idx === alignedIndex) return
@@ -97,28 +111,39 @@ export default function Board({ tasks, onOpen, showProject = false, columnColors
       if (performance.now() - lastUserVScroll < 250) return
       const col = el.children[idx] as HTMLElement | undefined
       if (!col) return
-      const header = document.querySelector<HTMLElement>('.app-header')
-      const headerH = header && getComputedStyle(header).position === 'sticky' ? header.offsetHeight : 0
-      const stickyOffset = headerH + (indicatorRef.current?.offsetHeight ?? 0)
+      const stickyOffset = headerTop()
       const target = columnAlignTarget(col.getBoundingClientRect().top, stickyOffset, window.scrollY)
-      if (target === null) return
+      if (target === null) {
+        updateIndicator(idx)
+        return
+      }
       programmaticUntil = performance.now() + 300
       window.scrollTo(0, target)
+      updateIndicator(idx)
     }
     const onStripScroll = () => {
-      setActiveIndex(current())
+      const idx = current()
+      setActiveIndex(idx)
+      updateIndicator(idx)
       clearTimeout(settleTimer)
       settleTimer = setTimeout(settle, 150)
     }
     const onWindowScroll = () => {
       if (performance.now() > programmaticUntil) lastUserVScroll = performance.now()
+      updateIndicator()
+    }
+    const onResize = () => {
+      setIndicatorHeight(indicatorRef.current?.offsetHeight ?? 0)
+      updateIndicator()
     }
     el.addEventListener('scroll', onStripScroll, { passive: true })
     window.addEventListener('scroll', onWindowScroll, { passive: true })
+    window.addEventListener('resize', onResize)
     return () => {
       clearTimeout(settleTimer)
       el.removeEventListener('scroll', onStripScroll)
       window.removeEventListener('scroll', onWindowScroll)
+      window.removeEventListener('resize', onResize)
     }
   }, [isPhone, visibleColumns.length])
 
@@ -147,6 +172,9 @@ export default function Board({ tasks, onOpen, showProject = false, columnColors
         <div
           ref={indicatorRef}
           data-testid="column-indicator"
+          data-visible={showIndicator ? 'true' : 'false'}
+          aria-hidden={!showIndicator}
+          style={indicatorHeight > 0 ? { marginBottom: -indicatorHeight } : undefined}
           className="column-indicator z-[15] flex items-center justify-between gap-2 border-b border-line bg-bg px-3 py-2 font-mono text-[11px] uppercase tracking-wider text-ink"
         >
           <span className="min-w-0 truncate">

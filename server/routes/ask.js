@@ -747,7 +747,7 @@ export function createAskRouter(deps = {}) {
     const maxPromptTokens = isLocalOllama(env)
       ? Number.POSITIVE_INFINITY
       : intFrom(env.KANBAN_ASK_MAX_PROMPT_TOKENS, DEFAULT_MAX_PROMPT_TOKENS);
-    const retrieved = gatherSourceContext(question.trim());
+    const retrieved = gatherSourceContext(question.trim(), { history });
     // v3.10.4: commit-level history (public GitHub API, cached) so questions
     // about "what changed recently in the code" are answered from fact.
     const recentCommits = await gatherRecentCommits({ fetchImpl: deps.commitsFetch });

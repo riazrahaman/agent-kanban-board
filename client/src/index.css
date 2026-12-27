@@ -300,6 +300,14 @@ body {
     top: max(var(--app-header-h, 0px), env(safe-area-inset-top, 0px));
   }
 
+  /* Hide the sticky column bar until the active column's own header has
+     scrolled past the sticky chrome so the label and count aren't doubled. */
+  .column-indicator[data-visible='false'] {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+
   /* While an overlay locks the page, <body> is pinned at -scrollY, which
      would carry the sticky header off-screen behind the backdrop; shift it
      back by the same amount (--scroll-lock-y, lib/scrollLock.ts). */

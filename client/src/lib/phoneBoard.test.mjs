@@ -63,6 +63,14 @@ test('columnAlignTarget: a column whose top is hidden under the sticky chrome is
   assert.equal(mod.columnAlignTarget(-10, 147, 0), 0)
 })
 
+test('shouldShowColumnIndicator: hidden while the active column header is visible, shown once it scrolls past stickyTop', () => {
+  assert.equal(mod.shouldShowColumnIndicator(null, 100), false, 'unmeasurable header stays hidden')
+  assert.equal(mod.shouldShowColumnIndicator(140, 100), false, 'column header still visible below sticky header')
+  assert.equal(mod.shouldShowColumnIndicator(101, 100), true, '1px tolerance as header bottom meets stickyTop')
+  assert.equal(mod.shouldShowColumnIndicator(60, 100), true, 'column header scrolled behind sticky header')
+  assert.equal(mod.shouldShowColumnIndicator(-200, 0), true, 'header off top while app header is not sticky')
+})
+
 test('Column wiring: cap only when Board passes cardLimit; 44px "Show N more"; header count stays the full total', () => {
   assert.match(columnSource, /capCards\(tasks, cardLimit, expanded\)/)
   assert.match(columnSource, /\{shown\.map\(\(task\) =>/, 'render the capped slice')

@@ -11,7 +11,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../server.js';
-import { ASK_REPO_URL, GUARDRAIL_INSTRUCTION, readSourceExcerpt, readSourceFile, rankSourceFiles, gatherSourceContext, excerptWindow, gatherSnapshot, formatSnapshot, resetRecentCommits, resetSourceIndex, buildSystemPrompt, gatherTaskDetails, formatTaskDetails, resolveMentionedTasks, redactSecrets, gatherBoardFacts, formatBoardFacts, DEFAULT_MAX_PROMPT_TOKENS } from '../askKnowledge.js';
+import { ASK_REPO_URL, GUARDRAIL_INSTRUCTION, readSourceExcerpt, readSourceFile, rankSourceFiles, gatherSourceContext, excerptWindow, stemWord, extractCitedPaths, gatherSnapshot, formatSnapshot, resetRecentCommits, resetSourceIndex, buildSystemPrompt, gatherTaskDetails, formatTaskDetails, resolveMentionedTasks, redactSecrets, gatherBoardFacts, formatBoardFacts, DEFAULT_MAX_PROMPT_TOKENS } from '../askKnowledge.js';
 import { hintForUpstreamStatus, looksLikeOpenRouterKey, isLocalOllama, snapshotProjects } from '../routes/ask.js';
 
 /** Collects log lines instead of printing them, so a test that simulates a
@@ -304,6 +304,41 @@ describe('ask: source-code retrieval', () => {
 
   it('excerptWindow falls back to the file head when the question has no keyword hits', () => {
     assert.equal(excerptWindow('line1\nline2', 'weather'), 'line1\nline2');
+  });
+
+  it('excerptWindow returns full small files so top-of-file defaults are not clipped', () => {
+    const ctx = gatherSourceContext('what is the archive days for done tasks?');
+    assert.ok(ctx.files.includes('server/store/archive.js'), `expected server/store/archive.js, got ${JSON.stringify(ctx.files)}`);
+    assert.match(ctx.text, /KANBAN_ARCHIVE_AFTER_DAYS/);
+    assert.match(ctx.text, /return 30;/);
+  });
+
+  it('gatherSourceContext carries the top file from the prior user turn on a generic follow-up', () => {
+    const ctx = gatherSourceContext('what is the default value in the code', {
+      history: [
+        { role: 'user', content: 'what is the archive days for done tasks?' },
+        { role: 'assistant', content: 'See getArchiveAfterDays() in server/store/archive.js.' },
+      ],
+    });
+    assert.ok(ctx.files.includes('server/store/archive.js'), `expected server/store/archive.js, got ${JSON.stringify(ctx.files)}`);
+    assert.match(ctx.text, /KANBAN_ARCHIVE_AFTER_DAYS/);
+    assert.match(ctx.text, /return 30;/);
+  });
+
+  it('stemWord matches inflected plain words while keeping exact symbols intact', () => {
+    assert.equal(stemWord('archiving'), 'archiv');
+    assert.equal(stemWord('archived'), 'archiv');
+    assert.equal(stemWord('configuration'), 'config');
+    assert.equal(stemWord('leases'), 'lease');
+    assert.equal(stemWord('KANBAN_ARCHIVE_AFTER_DAYS'), 'kanban_archive_after_days');
+  });
+
+  it('extractCitedPaths keeps files referenced in the last assistant turn for follow-ups', () => {
+    const paths = extractCitedPaths([
+      { role: 'user', content: 'tell me about archive' },
+      { role: 'assistant', content: 'Check [file:server/store/archive.js] and docs/CONFIGURATION.md.' },
+    ]);
+    assert.deepEqual(paths, ['server/store/archive.js', 'docs/CONFIGURATION.md']);
   });
 
   it('readSourceFile returns the full text (store.js) and null for a missing file', () => {
